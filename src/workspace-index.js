@@ -1,12 +1,81 @@
 "use strict";
 
+/** @type {typeof import("fs")} */
+const fs = require("fs");
+/** @type {typeof import("path")} */
+const path = require("path");
+
 /** @type {typeof import("./models")} */
 const { LgcFunction, LgcConstant } = require("./models");
 /** @type {typeof import("./header-symbols")} */
 const { isAlwaysAvailableSource, normalizeLgcSource } = require("./header-symbols");
+/** @type {typeof import("./analyzer")} */
+const { parseIncludeDirectives, isFunctionSourceIncluded } = require("./analyzer");
 
 /**
- * Stops pending workspace indexing and releases its file watcher resources.
+ * Resolves a file path using case-insensitive path segments, matching Windows game installs.
+ * This also lets tests and tools inspect archives extracted on case-sensitive file systems.
+ * @param {string} candidate Candidate absolute or relative file path.
+ * @returns {string|null} Existing file path with on-disk casing, or `null` when not found.
+ */
+function resolveCaseInsensitiveFilePath(candidate) {
+	const absolute = path.resolve(candidate);
+	try {
+		if (fs.statSync(absolute).isFile()) return absolute;
+	} catch (_error) {
+		// Continue with a case-insensitive segment walk.
+	}
+	const root = path.parse(absolute).root;
+	const segments = absolute.slice(root.length).split(path.sep).filter(Boolean);
+	let current = root;
+	for (const segment of segments) {
+		let names;
+		try { names = fs.readdirSync(current); }
+		catch (_error) { return null; }
+		const actualName = names.find(name => name === segment) ||
+			names.find(name => name.toLowerCase() === segment.toLowerCase());
+		if (!actualName) return null;
+		current = path.join(current, actualName);
+	}
+	try { return fs.statSync(current).isFile() ? current : null; }
+	catch (_error) { return null; }
+}
+
+/**
+ * Resolves an LGC include relative to its source directory, ancestor game roots and workspace folders.
+ * Workspace search results do not necessarily contain game libraries outside the opened folder, so
+ * include resolution must be able to read those physical files directly as part of the compilation unit.
+ * @param {string} includingFilePath Absolute path of the file containing the include.
+ * @param {string} includePath Path written in the `#include` directive.
+ * @param {Array<{uri?:{fsPath?:string,path?:string}}>} [workspaceFolders=[]] Workspace roots to try.
+ * @returns {string|null} Resolved include file path.
+ */
+function resolveIncludedFilePath(includingFilePath, includePath, workspaceFolders = []) {
+	const requested = String(includePath || "").trim();
+	if (!requested) return null;
+	if (path.isAbsolute(requested)) return resolveCaseInsensitiveFilePath(requested);
+	const nativeInclude = requested.replace(/[\\/]/g, path.sep);
+	const bases = [];
+	let current = path.dirname(path.resolve(includingFilePath));
+	while (current && !bases.includes(current)) {
+		bases.push(current);
+		const parent = path.dirname(current);
+		if (parent === current) break;
+		current = parent;
+	}
+	for (const folder of workspaceFolders || []) {
+		const folderPath = folder && folder.uri && (folder.uri.fsPath || folder.uri.path);
+		if (folderPath && !bases.includes(folderPath)) bases.push(folderPath);
+	}
+	for (const base of bases) {
+		const resolved = resolveCaseInsensitiveFilePath(path.resolve(base, nativeInclude));
+		if (resolved) return resolved;
+	}
+	return null;
+}
+
+/**
+ Stops pending workspace indexing and releases its file watcher resources.
  * directory and matches the basename of its bundled catalogue source. Requiring the actual
  * maps/script path prevents a level-local file named `export.lgc` from replacing an API entry.
  * @param {object} declaration Parsed workspace/current-document function.
@@ -62,7 +131,7 @@ function createFunctionMap(parsed, functionCatalog = [], workspaceFunctions = ne
  * Creates the merged constant lookup map independently of the VS Code extension host.
  * @param {import("./models").ParsedSource} parsed Current document parse.
  * @param {Array<object>} [constantCatalog=[]] Bundled engine constants.
- * @param {Map<string, import("./models").LgcConstant>} [workspaceConstants] Workspace definitions.
+ * @param {Map<string, import("./models").LgcConstant|import("./models").LgcConstant[]>} [workspaceConstants] Workspace definitions grouped by name.
  * @returns {Map<string, import("./models").LgcConstant>} Merged constant map.
  */
 function createConstantMap(parsed, constantCatalog = [], workspaceConstants = new Map()) {
@@ -71,7 +140,16 @@ function createConstantMap(parsed, constantCatalog = [], workspaceConstants = ne
 		const constant = item instanceof LgcConstant ? item : new LgcConstant(item);
 		result.set(constant.name, constant);
 	}
-	for (const [name, item] of workspaceConstants) result.set(name, item);
+	const includes = parseIncludeDirectives(parsed.text || "");
+	for (const [name, indexedItems] of workspaceConstants) {
+		const items = Array.isArray(indexedItems) ? indexedItems : [indexedItems];
+		let visible = null;
+		for (const item of items) {
+			if (item && (isAlwaysAvailableSource(item.source) ||
+				isFunctionSourceIncluded(item.source, includes, Number.MAX_SAFE_INTEGER))) visible = item;
+		}
+		if (visible) result.set(name, visible);
+	}
 	for (const [name, item] of parsed.constants) result.set(name, item);
 	return result;
 }
@@ -96,7 +174,10 @@ class WorkspaceIndex {
 		this.parseDocument = parseDocument;
 		this.workspaceFunctions = new Map();
 		this.workspaceFunctionEntries = new Map();
+		/** @type {Map<string, import("./models").LgcConstant>} */
 		this.workspaceConstants = new Map();
+		/** @type {Map<string, import("./models").LgcConstant[]>} */
+		this.workspaceConstantEntries = new Map();
 		this.workspaceVariableEntries = new Map();
 		this.version = 0;
 		this.engineFunctionNames = new Set(functionCatalog.map(item => item.name));
@@ -105,19 +186,19 @@ class WorkspaceIndex {
 	}
 
 	/** Merges engine, workspace and current-document functions for language providers. 
-	 * @param {import("./models").ParsedSource} parsed Current document declarations to merge with the workspace snapshot.
-	 * @returns {Map<string, import("./models").LgcFunction>} Current function lookup with standard API names reserved.
-	 */
+ * @param {import("./models").ParsedSource} parsed Current document declarations to merge with the workspace snapshot.
+ * @returns {Map<string, import("./models").LgcFunction>} Current function lookup with standard API names reserved.
+ */
 	makeFunctionMap(parsed) {
 		return createFunctionMap(parsed, this.functionCatalog, this.workspaceFunctions);
 	}
 
 	/** Merges engine, workspace and current-document constants for language providers. 
-	 * @param {import("./models").ParsedSource} parsed Current document declarations to merge with the workspace snapshot.
-	 * @returns {Map<string, import("./models").LgcConstant>} Current constant lookup including workspace defines.
-	 */
+ * @param {import("./models").ParsedSource} parsed Current document declarations to merge with the workspace snapshot.
+ * @returns {Map<string, import("./models").LgcConstant>} Current constant lookup including workspace defines.
+ */
 	makeConstantMap(parsed) {
-		return createConstantMap(parsed, this.constantCatalog, this.workspaceConstants);
+		return createConstantMap(parsed, this.constantCatalog, this.workspaceConstantEntries);
 	}
 
 	/**
@@ -136,21 +217,43 @@ class WorkspaceIndex {
 			const nextFunctions = new Map();
 			const nextFunctionEntries = new Map();
 			const nextConstants = new Map();
+			/** @type {Map<string, import("./models").LgcConstant[]>} */
+			const nextConstantEntries = new Map();
 			const nextVariableEntries = new Map();
+			const workspaceFolders = this.vscode.workspace.workspaceFolders || [];
+			const openDocuments = (this.vscode.workspace.textDocuments || [])
+				.filter(document => !document.languageId || document.languageId === "lgc");
+			const queue = [
+				...files.map(uri => ({ uri, source: null })),
+				...openDocuments.map(document => ({ uri: document.uri, source: null, document }))
+			];
+			const queuedPaths = new Set();
+			for (const item of queue) {
+				const filePath = item.uri && (item.uri.fsPath || item.uri.path);
+				if (filePath) queuedPaths.add(path.resolve(filePath).toLowerCase());
+			}
+			const visitedPaths = new Set();
 
-			for (const uri of files) {
+			while (queue.length) {
+				const item = queue.shift();
+				const uri = item.uri;
+				const filePath = uri && (uri.fsPath || uri.path);
+				const canonicalPath = filePath
+					? (resolveCaseInsensitiveFilePath(filePath) || path.resolve(filePath)).toLowerCase()
+					: uri.toString();
+				if (visitedPaths.has(canonicalPath)) continue;
+				visitedPaths.add(canonicalPath);
 				try {
-					const openDocument = this.vscode.workspace.textDocuments.find(
+					const openDocument = item.document || openDocuments.find(
 						document => document.uri.toString() === uri.toString()
 					);
-					const text = openDocument
-						? openDocument.getText()
-						: Buffer.from(await this.vscode.workspace.fs.readFile(uri)).toString("utf8");
-					const source = this.vscode.workspace.asRelativePath(uri, false).replace(/\\/g, "/");
-					const parsed = this.parseDocument(
-						text, uri,
-						value => this.vscode.workspace.asRelativePath(value, false)
-					);
+					const bytes = openDocument
+						? null
+						: await this.vscode.workspace.fs.readFile(uri);
+					const text = openDocument ? openDocument.getText() : Buffer.from(bytes).toString("utf8");
+					const source = String(item.source || this.vscode.workspace.asRelativePath(uri, false) || filePath || uri.toString())
+						.replace(/\\/g, "/").replace(/^\.\//, "");
+					const parsed = this.parseDocument(text, uri, () => source);
 
 					for (const fn of parsed.functions) {
 						const isBundledExternal = fn.external && this.engineFunctionNames.has(fn.name);
@@ -160,7 +263,11 @@ class WorkspaceIndex {
 						if (!nextFunctions.has(fn.name)) nextFunctions.set(fn.name, fn);
 					}
 
-					for (const [name, constant] of parsed.constants) nextConstants.set(name, constant);
+					for (const [name, constant] of parsed.constants) {
+						if (!nextConstantEntries.has(name)) nextConstantEntries.set(name, []);
+						nextConstantEntries.get(name).push(constant);
+						nextConstants.set(name, constant);
+					}
 
 					for (const [name, declarations] of parsed.variables) {
 						for (const declaration of declarations) {
@@ -175,6 +282,22 @@ class WorkspaceIndex {
 							});
 						}
 					}
+
+					// Resolve the complete include closure from the physical source path. This includes
+					// libraries in a game root above the opened level folder, even when findFiles cannot see them.
+					if (filePath) {
+						for (const include of parseIncludeDirectives(text)) {
+							const includedPath = resolveIncludedFilePath(filePath, include.path, workspaceFolders);
+							if (!includedPath) continue;
+							const key = path.resolve(includedPath).toLowerCase();
+							if (queuedPaths.has(key) || visitedPaths.has(key)) continue;
+							queuedPaths.add(key);
+							const includeUri = this.vscode.Uri && typeof this.vscode.Uri.file === "function"
+								? this.vscode.Uri.file(includedPath)
+								: { fsPath: includedPath, toString: () => `file://${includedPath.replace(/\\/g, "/")}` };
+							queue.push({ uri: includeUri, source: include.path });
+						}
+					}
 				} catch (_error) {
 					// A single unreadable or malformed source file must not prevent other files indexing.
 				}
@@ -183,6 +306,7 @@ class WorkspaceIndex {
 			this.workspaceFunctions = nextFunctions;
 			this.workspaceFunctionEntries = nextFunctionEntries;
 			this.workspaceConstants = nextConstants;
+			this.workspaceConstantEntries = nextConstantEntries;
 			this.workspaceVariableEntries = nextVariableEntries;
 			this.version++;
 		})().finally(() => { this.refreshPromise = undefined; });
@@ -193,8 +317,9 @@ class WorkspaceIndex {
 	 * Schedules a debounced workspace refresh and invokes a callback after completion.
 	 * @param {() => void} [onUpdated] Callback used to refresh diagnostics after indexing.
 	 * @param {number} [delay=250] Debounce interval in milliseconds.
-	 * @returns {void} Invalidates the relevant index snapshot and schedules a refresh.
-	 */
+	 
+ * @returns {void} Invalidates the relevant index snapshot and schedules a refresh.
+ */
 	scheduleRefresh(onUpdated = () => {}, delay = 250) {
 		if (this.refreshTimer) clearTimeout(this.refreshTimer);
 		this.refreshTimer = setTimeout(() => {
@@ -204,12 +329,15 @@ class WorkspaceIndex {
 	}
 
 	/** Cancels a pending workspace refresh timer when the extension is deactivated. 
-	 * @returns {void} Invalidates the relevant index snapshot and schedules a refresh.
-	 */
+ * @returns {void} Invalidates the relevant index snapshot and schedules a refresh.
+ */
 	dispose() {
 		if (this.refreshTimer) clearTimeout(this.refreshTimer);
 		this.refreshTimer = undefined;
 	}
 }
 
-module.exports = { WorkspaceIndex, createFunctionMap, createConstantMap, isSameStandardLibraryDeclaration };
+module.exports = {
+	WorkspaceIndex, createFunctionMap, createConstantMap, isSameStandardLibraryDeclaration,
+	resolveCaseInsensitiveFilePath, resolveIncludedFilePath
+};

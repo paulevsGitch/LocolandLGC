@@ -160,7 +160,7 @@ Functions declared by the engine API and implemented in the transitive standard 
 | Function | Return type | Signature | Description |
 |---|---|---|---|
 | `ArmyWeightCenter` | `void` | `ArmyWeightCenter(int army)` | Calculates the army centre of mass and stores its X/Y coordinates in the shared `WeightX` and `WeightY` variables. |
-| `BuildTrain` | `void` | `BuildTrain(int depo, unknown train)` | Builds a train at a depot from the selected train-formation definition. |
+| `BuildTrain` | `void` | `BuildTrain(int depo, int *train)` | Builds a train at a depot from the supplied integer train-formation array. |
 | `CountArmyUnit` | `unknown` | `CountArmyUnit(int army)` | Counts units owned by the specified army. |
 | `DeactiveTrain` | `void` | `DeactiveTrain(int train)` | Marks the specified train as inactive in AI train management. |
 | `FortCaptured` | `unknown` | `FortCaptured(int army)` | Int FortCaptured_unit=0; |
@@ -303,7 +303,7 @@ Functions declared by the engine API and implemented in the transitive standard 
 | `CanMoveEngineTo` | `int` | `CanMoveEngineTo(int engine, int x, int y)` | Checks whether the specified engine can travel to the target map coordinates. |
 | `ChangeZUnit` | `unknown` | `ChangeZUnit(int vid, int z)` | Changes the Z coordinate for objects with the specified VID. |
 | `charat` | `char` | `charat(string str, int index)` | Returns the character at the requested string index. |
-| `Cos` | `int` | `Cos(int angle)` | Returns the scaled cosine of an angle (angle range 0–256). |
+| `Cos` | `int` | `Cos(int angle)` | Returns the cosine of an angle, scaled by 1024, producing values in the range -1024 to 1024. The input angle must be in the range 0 to 256. |
 | `CountGamma` | `int` | `CountGamma(int g1, int g2, int time)` | Calculates an intermediate gamma value between two endpoint values over the supplied time interval. |
 | `CreateSprite` | `int` | `CreateSprite(int nvid, int x, int y, int z, int dir = 0, int parent = 0)` | Creates a sprite and returns its unique object identifier. |
 | `CreateText` | `int` | `CreateText(int font_vid, int x, int y, int z, string text, int behave = 0)` | Creates a text sprite. The font VID must identify a sprite in the `B_TEXT` class. |
@@ -420,7 +420,7 @@ Functions declared by the engine API and implemented in the transitive standard 
 | `SetStateBar` | `unknown` | `SetStateBar(int flag)` | Updates the state/progress bar displayed by the interface. |
 | `SetVidData` | `unknown` | `SetVidData(int nvid, int type, int var)` | Sets the selected VID property for the object identified by `nvid`. |
 | `SetWind` | `unknown` | `SetWind(int wind, int direct)` | Sets the wind value in the game engine. |
-| `Sin` | `int` | `Sin(int angle)` | Returns the scaled sine of an angle (angle range 0–256). |
+| `Sin` | `int` | `Sin(int angle)` | Returns the sine of an angle, scaled by 1024, producing values in the range -1024 to 1024. The input angle must be in the range 0 to 256. |
 | `SizeTo` | `int` | `SizeTo(int unit, int x, int y)` | Returns the distance from a unit to the specified map point. |
 | `StopMovie` | `unknown` | `StopMovie()` | Stops movie playback. |
 | `StopMusic` | `unknown` | `StopMusic()` | Stops music playback. |
@@ -604,8 +604,8 @@ Functions declared by the engine API and implemented in the transitive standard 
 | `ai_train_check_type` | `int` | `ai_train_check_type(int num)` | Checks the train formation against the requested train type code. |
 | `ai_train_create_help` | `void` | `ai_train_create_help()` | Creates a helper AI train when the standard AI logic detects that its current force needs reinforcement. |
 | `ai_train_need_help` | `unknown` | `ai_train_need_help()` | Returns whether the AI train system has reached the configured point at which it needs additional support. |
-| `arr_cpp` | `void` | `arr_cpp(unknown a1, unknown a2)` | Copies the train composition values from one integer array into another. |
-| `arr_gettype` | `void` | `arr_gettype(unknown train, int traintype)` | Expands a train formation type code into its unit-NVID composition array. |
+| `arr_cpp` | `void` | `arr_cpp(int *a1, int *a2)` | Copies train-composition values from one integer array argument into another. Both parameters are typed pointers and accept whole-array arguments. |
+| `arr_gettype` | `void` | `arr_gettype(int *train, int traintype)` | Expands a train-formation type code into its unit-NVID composition array and writes it into the supplied array. |
 | `BuildLinker` | `int` | `BuildLinker(int depo, int i, int k, int type)` | Builds a linker unit used to connect or extend a train formation. |
 | `BuildRebuldTrain` | `void` | `BuildRebuldTrain(int depo, int i)` | Builds a replacement train used to restore or complete an existing formation. |
 | `BuildThisTrain` | `void` | `BuildThisTrain(int depo, int traintype)` | Builds the requested train formation at the specified depot using the formation definition table. |
@@ -619,7 +619,7 @@ Functions declared by the engine API and implemented in the transitive standard 
 | `GetFreeFlyerWagonInTrain` | `unknown` | `GetFreeFlyerWagonInTrain(int train, int flyer_wagon_vid)` | Finds a free flyer wagon in the supplied train and returns its unit handle. |
 | `initArrays` | `void` | `initArrays()` | ---------------------------------------------------------------------------- |
 | `MoveAway` | `void` | `MoveAway(int train, int enemy, int range)` | Orders a train to move away from an enemy by the requested separation range. |
-| `StartCreateTrain` | `unknown` | `StartCreateTrain(unknown train, int x, int y, int army)` | Creates a train from an integer NVID array at the given position and assigns it to the selected army. |
+| `StartCreateTrain` | `unknown` | `StartCreateTrain(int *train, int x, int y, int army)` | Creates a train from an integer NVID array passed as the first argument, at the given position, and assigns it to the selected army. |
 | `train_print` | `void` | `train_print(int train)` | Prints debug information about the supplied train and its composition. |
 | `TrainWeaponRadius` | `int` | `TrainWeaponRadius(int train)` | Returns the maximum weapon battle radius among engines in the train. |
-| `UniqueNum` | `void` | `UniqueNum(unknown arr)` | Scans a zero-terminated NVID array and writes each distinct unit NVID (the standard implementation scans values 5 through 97) to `UniqueNum_arr`; the matching occurrence count is written to `UniqueNum_arr_count`. Both output arrays have 30 slots. |
+| `UniqueNum` | `void` | `UniqueNum(int *arr)` | Scans a zero-terminated NVID array passed as an argument and writes each distinct unit NVID (the standard implementation scans values 5 through 97) to `UniqueNum_arr`; the matching occurrence count is written to `UniqueNum_arr_count`. Both output arrays have 30 slots. |

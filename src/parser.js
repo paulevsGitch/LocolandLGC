@@ -1,6 +1,6 @@
 "use strict";
 
-/** @type {typeof import("./language-constants.js")} */
+/** @type {typeof import("./language-constants")} */
 const { CONTROL_WORDS, TYPE_WORDS } = require("./language-constants");
 /** @type {typeof import("./lexer")} */
 const { tokenize, findMatching } = require("./lexer");
@@ -41,9 +41,9 @@ function splitTokenArguments(tokens, start, end) {
 	return parts.filter(part => part.length > 0);
 }
 /**
- * Parses one parameter declaration, including its declared primitive type and default value.
- * Pointer/reference-like parameters deliberately use `unknown` because the supplied LGC
- * scripts do not establish a reliable pointer type model.
+ * Parses one parameter declaration, including its primitive type and pointer declarator.
+ * LGC passes whole arrays through typed pointer parameters such as `int *train`; the
+ * primitive element type remains available for indexing and argument checks.
  *
  * @param {import("./models").Token[]} tokens Tokens for one comma-delimited parameter.
  * @returns {import("./models").LgcParameter|null} Parsed parameter, or `null` for an empty slot.
@@ -57,12 +57,18 @@ function parseParameter(tokens) {
 	const nameToken = identifiers[identifiers.length - 1];
 	const typeToken = identifiers.find(token => TYPE_WORDS.has(token.value));
 	const type = typeToken ? typeToken.value : "unknown";
-	const pointer = core.some(token => token.value === "*" || token.value === "&");
+	const isPointer = core.some(token => token.value === "*");
+	const isArray = core.some(token => token.value === "[");
 	return new LgcParameter({
 		name: nameToken.value,
-		type: pointer ? "unknown" : type,
+		type,
 		optional: eq >= 0,
-		default: eq >= 0 ? tokens.slice(eq + 1).map(token => token.value).join(" ") : null
+		default: eq >= 0 ? tokens.slice(eq + 1).map(token => token.value).join(" ") : null,
+		hasType: Boolean(typeToken),
+		isArray,
+		isPointer,
+		acceptsArray: isPointer,
+		token: nameToken
 	});
 }
 /**
@@ -126,7 +132,10 @@ function parseFunctionDeclarations(tokens, text, uri, getRelativePath) {
 		const bodyClose = isFunctionBody ? findMatching(tokens, close + 1, "{", "}") : -1;
 		const returnMatch = prefix.match(/\b(int|string|char|void)\b/);
 		const returnType = returnMatch ? returnMatch[1] : "unknown";
-		const signature = `${nameToken.value}(${params.map(param => `${param.type} ${param.name}${param.optional ? ` = ${param.default}` : ""}`).join(", ")})`;
+		const explicitReturnTypeToken = returnMatch
+			? tokens.slice(0, i).reverse().find(item => item.start >= lineStart && item.value === returnMatch[1]) || null
+			: null;
+		const signature = `${nameToken.value}(${params.map(param => `${param.type}${param.isPointer ? " *" : param.isArray ? "[] " : " "}${param.name}${param.optional ? ` = ${param.default}` : ""}`).join(", ")})`;
 		const item = new LgcFunction({
 			name: nameToken.value,
 			params,
@@ -143,6 +152,7 @@ function parseFunctionDeclarations(tokens, text, uri, getRelativePath) {
 			paramEndOffset: tokens[close - 1] ? tokens[close - 1].end : tokens[i + 1].end,
 			bodyOpenOffset: isFunctionBody ? after.start : null,
 			bodyCloseOffset: bodyClose >= 0 ? tokens[bodyClose].end : null,
+			explicitReturnTypeToken,
 			declaration: true,
 			external: hasExternPrefix,
 			preprocessorGuards: preprocessorGuardsAt(text, nameToken.start)
@@ -294,7 +304,7 @@ function declarationEnd(tokens, start) {
  * Parses one declarator from a comma-separated declaration.
  * Initializer tokens and precise offsets are retained for compile-time-constant diagnostics
  * and the Quick Fix that splits a safe local declaration from its runtime assignment.
- * Pointer/reference declarators remain `unknown`; arrays retain their primitive element type.
+ * Pointer variables remain conservatively `unknown`; indexed arrays retain their element type.
  *
  * @param {import("./models").Token[]} part Tokens for one declarator.
  * @param {import("./models").LgcType} type Type token preceding the declarators.
@@ -325,7 +335,13 @@ function parseVariableDeclarator(part, type, scope, visibleFrom, declarationOffs
 	}
 	const initializerTokens = initializerIndex >= 0 ? part.slice(initializerIndex + 1) : [];
 	const beforeInitializer = part.slice(index + 1, initializerIndex >= 0 ? initializerIndex : part.length);
-	const isArray = beforeInitializer.some(item => item.value === "[");
+	const arrayOpenIndex = beforeInitializer.findIndex(item => item.value === "[");
+	const isArray = arrayOpenIndex >= 0;
+	let arraySizeSpecified = false;
+	if (isArray) {
+		const arrayCloseIndex = beforeInitializer.findIndex((item, itemIndex) => itemIndex > arrayOpenIndex && item.value === "]");
+		arraySizeSpecified = arrayCloseIndex > arrayOpenIndex + 1;
+	}
 	return new VariableDeclaration({
 		name: nameToken.value,
 		type: pointer ? "unknown" : type,
@@ -338,6 +354,8 @@ function parseVariableDeclarator(part, type, scope, visibleFrom, declarationOffs
 		initializerStart: initializerTokens.length ? initializerTokens[0].start : null,
 		initializerEnd: initializerTokens.length ? initializerTokens[initializerTokens.length - 1].end : null,
 		isArray,
+		arraySizeSpecified,
+		hasBraceInitializer: isArray && initializerIndex < 0 && beforeInitializer.some(item => item.value === "{"),
 		declaratorCount: declarationInfo.declaratorCount || 1,
 		declarationSemicolonToken: declarationInfo.semicolonToken || null,
 		declarationTypeToken: declarationInfo.typeToken || null,
@@ -374,7 +392,8 @@ function parseVariables(tokens, text, functions, constants = new Map()) {
 			if (!token) continue;
 			addVariable(variables, param.name, new VariableDeclaration({
 				name: param.name, type: param.type || "unknown", token, scope: bodyScope,
-				visibleFrom: bodyScope.start, declarationOffset: fn.offset, isLocal: true
+				visibleFrom: bodyScope.start, declarationOffset: fn.offset, isLocal: true,
+				isArray: Boolean(param.isPointer || param.isArray)
 			}));
 		}
 	}
@@ -417,9 +436,10 @@ function parseVariables(tokens, text, functions, constants = new Map()) {
  * completion but are not treated as constant expressions when invoked.
  *
  * @param {string} text Complete source text.
+ * @param {string} [source="workspace"] Workspace-relative source path used for include visibility.
  * @returns {Map<string, import("./models").LgcConstant>} Workspace preprocessor definitions.
  */
-function parseDefines(text) {
+function parseDefines(text, source = "workspace") {
 	const result = new Map();
 	const pattern = /^\s*#\s*define\s+([A-Za-z_]\w*)(?:\(([^)]*)\))?\s*(.*)$/gm;
 	let match;
@@ -428,7 +448,7 @@ function parseDefines(text) {
 		result.set(match[1], new LgcConstant({
 			name: match[1], value, params: match[2],
 			description: `Workspace preprocessor definition${value ? ` (value: ${value})` : ""}.`,
-			source: "workspace"
+			source
 		}));
 	}
 	return result;
@@ -444,15 +464,22 @@ function parseDefines(text) {
  */
 function parseSyntax(text, uri, getRelativePath) {
 	const tokens = tokenize(text);
+	let source = "workspace";
+	if (uri) {
+		try {
+			source = getRelativePath ? getRelativePath(uri) : (uri.fsPath || uri.path || String(uri));
+		} catch (_error) {
+			source = uri.fsPath || uri.path || String(uri);
+		}
+	}
 	const parsedFunctions = parseFunctionDeclarations(tokens, text, uri, getRelativePath);
-	const constants = parseDefines(text);
+	const constants = parseDefines(text, source);
 	const variables = parseVariables(tokens, text, parsedFunctions.functions, constants);
 	return new ParsedSource({
 		tokens, functions: parsedFunctions.functions, declarationPositions: parsedFunctions.declarationPositions,
 		variables, constants, text
 	});
 }
-
 module.exports = {
 	splitTokenArguments, parseParameter, preprocessorGuardsAt, parseFunctionDeclarations,
 	buildLexicalScopes, innermostScopeAt, addVariable, resolveVariable,

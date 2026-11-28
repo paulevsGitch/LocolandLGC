@@ -19,7 +19,8 @@ const GLOBAL_VARIABLES_BY_NAME = new Map(GLOBAL_VARIABLE_CATALOG.map(item => [it
 /** @type {typeof import("./syntax-checks")} */
 const {
 	CONTINUATION_TOKENS, preprocessorLines, findForLoopIntDeclarations, findMissingSemicolonTokens,
-	findForLoopSeparatorErrors, findRepeatedAssignmentTokens, findDuplicateDeclarationTokens
+	findForLoopSeparatorErrors, findRepeatedAssignmentTokens, findDuplicateDeclarationTokens,
+	findEmptyAssignmentTokens, findEmptyControlConditionTokens
 } = require("./syntax-checks");
 
 /** @typedef {Map<string, import("./models").VariableDeclaration[]>} VariableMap */
@@ -102,7 +103,6 @@ function isCompileTimeConstant(tokens, constants, expansionStack = new Set(), va
 			if (variables && resolveVariable(variables, token.value, token.start)) return false;
 			if (list[i + 1] && list[i + 1].value === "(") return false;
 			const constant = constants && constants.get(token.value);
-			if (!constant && /^[A-Z_][A-Z0-9_]*$/.test(token.value)) continue;
 			if (!constant || constant.value === undefined || constant.value === "" || expansionStack.has(token.value)) return false;
 			const nextStack = new Set(expansionStack);
 			nextStack.add(token.value);
@@ -286,11 +286,14 @@ function diagnostic(VSCODE, document, token, message, severity, code, data) {
 	return result;
 }
 
-/** Returns a stable parameter-type key used to detect unsupported overloads. 
+/** Returns a stable parameter-type key used to detect unsupported overloads.
+ * Pointer and array declarators are part of the signature, not just decoration.
  * @param {import("./models").LgcFunction} fn Function signature whose parameter types are inspected.
- * @returns {string} Stable key formed from the ordered parameter types.
+ * @returns {string} Stable key formed from ordered primitive and declarator types.
  */
-function functionParameterKey(fn) { return (fn.params || []).map(param => param.type || "unknown").join(","); }
+function functionParameterKey(fn) {
+	return (fn.params || []).map(param => `${param.type || "unknown"}${param.isPointer ? "*" : param.isArray ? "[]" : ""}`).join(",");
+}
 /** Normalises a workspace-relative source path without discarding its parent directories. 
  * @param {string} source Workspace-relative or absolute source path.
  * @returns {string} Stable key formed from the ordered parameter types.
@@ -549,8 +552,25 @@ function isFunctionSourceIncluded(functionSource, includes, callOffset) {
 		// File systems used by Locoland modding workflows may be case-insensitive;
 		// function identifiers remain case-sensitive in the resolver itself.
 		return sourceKey === pathKey || sourceKey.endsWith(`/${pathKey}`) || pathKey.endsWith(`/${sourceKey}`) ||
-			(!pathKey.includes("/") && sourceName === includeName);
+			((!sourceKey.includes("/") || !pathKey.includes("/")) && sourceName === includeName);
 	});
+}
+
+/**
+ * Returns whether a workspace or catalogue #define is visible at a document location.
+ * Definitions parsed from the current file are always visible in that file. Other definitions
+ * must come from the standard header closure or a source included before the use site.
+ * @param {import("./models").LgcConstant} constant Constant metadata to resolve.
+ * @param {import("./models").ParsedSource} parsed Current document parse.
+ * @param {Array<{path:string,offset:number}>} includes Include paths and offsets.
+ * @param {number} [useOffset=Number.MAX_SAFE_INTEGER] Identifier use offset.
+ * @returns {boolean} Whether the #define is available at the requested location.
+ */
+function isConstantVisible(constant, parsed, includes = [], useOffset = Number.MAX_SAFE_INTEGER) {
+	if (!constant || !constant.name) return false;
+	const local = parsed && parsed.constants && parsed.constants.get(constant.name);
+	if (local === constant) return true;
+	return isAlwaysAvailableSource(constant.source) || isFunctionSourceIncluded(constant.source, includes, useOffset);
 }
 
 /**
@@ -655,6 +675,79 @@ function hasVisibleWorkspaceGlobalVariable(name, workspaceVariableEntries, inclu
 }
 
 /**
+ * Extracts macro names guaranteed to be defined in each conditional-preprocessor branch.
+ * This recognises positive `#ifdef NAME`, `#if defined(NAME)` and simple `#if NAME`
+ * conditions, including their inverse branches and nested `#elif` chains.
+ *
+ * @param {string} sourceText Complete source text.
+ * @param {Set<number>} [directiveLines] Physical lines already identified as real preprocessor directives.
+ * @returns {Array<Set<string>>} Macro names guaranteed to exist on each zero-based source line.
+ */
+function preprocessorDefinedSymbolsByLine(sourceText, directiveLines) {
+	const lines = String(sourceText || "").split(/\r?\n/);
+	const result = Array.from({ length: lines.length }, () => new Set());
+	const stack = [];
+	const parseCondition = (kind, expression) => {
+		const trueSymbols = new Set();
+		const falseSymbols = new Set();
+		const namePattern = /^[A-Za-z_]\w*$/;
+		const definedPattern = /^defined\s*(?:\(\s*([A-Za-z_]\w*)\s*\)|([A-Za-z_]\w*))$/;
+		const notDefinedPattern = /^!\s*defined\s*(?:\(\s*([A-Za-z_]\w*)\s*\)|([A-Za-z_]\w*))$/;
+		const value = String(expression || "").trim().replace(/^\(\s*(.*?)\s*\)$/, "$1");
+		if (kind === "ifdef" || kind === "ifndef") {
+			const match = value.match(/^([A-Za-z_]\w*)/);
+			if (match) (kind === "ifdef" ? trueSymbols : falseSymbols).add(match[1]);
+			return { trueSymbols, falseSymbols };
+		}
+		const notDefined = value.match(notDefinedPattern);
+		if (notDefined) {
+			falseSymbols.add(notDefined[1] || notDefined[2]);
+			return { trueSymbols, falseSymbols };
+		}
+		const defined = value.match(definedPattern);
+		if (defined) {
+			trueSymbols.add(defined[1] || defined[2]);
+			return { trueSymbols, falseSymbols };
+		}
+		if (kind === "if" || kind === "elif") {
+			if (namePattern.test(value)) trueSymbols.add(value);
+			const conjunction = value.split(/\s*&&\s*/);
+			if (conjunction.length > 1 && conjunction.every(part => definedPattern.test(part.trim()))) {
+				for (const part of conjunction) {
+					const match = part.trim().match(definedPattern);
+					trueSymbols.add(match[1] || match[2]);
+				}
+			}
+		}
+		return { trueSymbols, falseSymbols };
+	};
+	for (let line = 0; line < lines.length; line++) {
+		const directive = (!directiveLines || directiveLines.has(line))
+			? lines[line].match(/^\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b\s*(.*)$/) : null;
+		if (directive) {
+			const kind = directive[1];
+			if (["if", "ifdef", "ifndef"].includes(kind)) {
+				const condition = parseCondition(kind, directive[2]);
+				stack.push({ priorFalseSymbols: condition.falseSymbols, currentSymbols: condition.trueSymbols });
+			} else if (kind === "elif" && stack.length) {
+				const frame = stack[stack.length - 1];
+				const condition = parseCondition(kind, directive[2]);
+				frame.currentSymbols = new Set([...frame.priorFalseSymbols, ...condition.trueSymbols]);
+				for (const name of condition.falseSymbols) frame.priorFalseSymbols.add(name);
+			} else if (kind === "else" && stack.length) {
+				stack[stack.length - 1].currentSymbols = new Set(stack[stack.length - 1].priorFalseSymbols);
+			} else if (kind === "endif" && stack.length) {
+				stack.pop();
+			}
+		}
+		for (const frame of stack) {
+			for (const name of frame.currentSymbols) result[line].add(name);
+		}
+	}
+	return result;
+}
+
+/**
  * Finds identifier tokens that are used as values but have no visible variable/constant
  * declaration. Keywords, function names, member names, declarations and likely external
  * uppercase build macros are excluded to keep the diagnostic conservative.
@@ -671,6 +764,7 @@ function hasVisibleWorkspaceGlobalVariable(name, workspaceVariableEntries, inclu
 function findUnknownValueIdentifiers(tokens, parsed, constants, functions, sourceText, excludedOffsets = new Set(), workspaceVariableEntries = new Map(), includes = parseIncludeDirectives(sourceText)) {
 	const variables = parsed.variables || new Map();
 	const ignoredLines = preprocessorLines(tokens, sourceText);
+	const conditionallyDefinedByLine = preprocessorDefinedSymbolsByLine(sourceText, ignoredLines);
 	const declarationOffsets = new Set(parsed.declarationPositions || []);
 	for (const entries of variables.values()) {
 		for (const entry of Array.isArray(entries) ? entries : [entries]) {
@@ -695,10 +789,10 @@ function findUnknownValueIdentifiers(tokens, parsed, constants, functions, sourc
 		if (token.type !== "identifier" || ignoredLines.has(token.line) || excludedOffsets.has(token.start) || declarationOffsets.has(token.start)) continue;
 		if (TYPE_WORDS.has(token.value) || CONTROL_WORDS.has(token.value) || keywords.has(token.value)) continue;
 		if (constants.has(token.value) || parsed.constants?.has(token.value) || functions.has(token.value)) continue;
+		if (conditionallyDefinedByLine[token.line]?.has(token.value)) continue;
 		if (resolveVariable(variables, token.value, token.start)) continue;
 		if (hasVisibleWorkspaceGlobalVariable(token.value, workspaceVariableEntries, includes, token.start)) continue;
 		if (tokens[i + 1]?.value === "(" || tokens[i - 1]?.value === "." || tokens[i - 1]?.value === "->") continue;
-		if (/^[A-Z_][A-Z0-9_]*$/.test(token.value)) continue;
 		if ((parsed.functions || []).some(fn => fn.paramStartOffset !== undefined && token.start >= fn.paramStartOffset && token.start <= fn.paramEndOffset)) continue;
 		const previous = tokens[i - 1]?.value;
 		const next = tokens[i + 1]?.value;
@@ -797,6 +891,7 @@ function findMixedStringAdditionTokens(tokens, variables, functions, constants) 
  * @param {Array<*>} diagnostics Mutable diagnostic output array.
  * @param {Array<object>} functionCatalog Bundled engine/helper function entries.
  * @param {Map<string, import("./models").LgcFunction[]>} workspaceFunctionEntries Cross-file declarations.
+ 
  * @param {Array<{path:string, offset:number}>} includes Include paths and their source offsets, in directive order.
  * @returns {void} Adds any function-name collision diagnostics to the provided list.
  */
@@ -840,13 +935,57 @@ function findInvalidDefineTokens(tokens, sourceText) {
 		while (lastLine < lines.length - 1 && /\\\s*$/.test(lines[lastLine])) lastLine++;
 		const start = lineStarts[lineIndex];
 		const end = lineStarts[lastLine] + lines[lastLine].length;
-		for (const token of tokens) {
-			if (token.start < start || token.start >= end) continue;
+		const directiveTokens = tokens.filter(token => token.start >= start && token.start < end);
+		const defineIndex = directiveTokens.findIndex(token => token.value === "define");
+		const nameToken = directiveTokens[defineIndex + 1];
+		if (!nameToken || nameToken.type !== "identifier") {
+			if (directiveTokens[defineIndex]) invalid.push(directiveTokens[defineIndex]);
+			lineIndex = lastLine;
+			continue;
+		}
+		let replacementIndex = defineIndex + 2;
+		const parameterOpen = directiveTokens[replacementIndex];
+		const isFunctionLike = parameterOpen && parameterOpen.value === "(" &&
+			sourceText.slice(nameToken.end, parameterOpen.start).length === 0;
+		if (isFunctionLike) {
+			const parameterClose = findMatching(directiveTokens, replacementIndex, "(", ")");
+			replacementIndex = parameterClose >= 0 ? parameterClose + 1 : directiveTokens.length;
+		}
+		const replacement = directiveTokens.slice(replacementIndex);
+		if (!replacement.length) invalid.push(nameToken);
+		for (const token of replacement) {
 			if (token.value === "=" || token.value === ";") invalid.push(token);
 		}
+		// Brace/bracket literals attempt to define an array constant, which LGC does not support.
+		if (replacement[0] && ["{", "["].includes(replacement[0].value)) invalid.push(replacement[0]);
 		lineIndex = lastLine;
 	}
-	return invalid;
+	return [...new Set(invalid)];
+}
+
+/**
+ * Resolves whether a function argument is a bare array value rather than an indexed element.
+ * Parentheses around a single identifier are allowed; any indexing or compound expression
+ * produces a scalar expression and is not reported as passing the entire array.
+ * @param {import("./models").Token[]} argument Argument expression tokens.
+ * @param {VariableMap} variables Current-file and built-in variable map.
+ * @param {Map<string, object[]>} workspaceVariableEntries Indexed workspace globals.
+ * @param {{path:string,offset:number}[]} includes Visible include directives.
+ * @returns {import("./models").Token|null} Array identifier token, or `null` for a scalar/unknown.
+ */
+function findArrayArgumentToken(argument, variables, workspaceVariableEntries, includes) {
+	let expression = argument.slice();
+	while (expression.length >= 3 && expression[0].value === "(" && findMatching(expression, 0, "(", ")") === expression.length - 1) {
+		expression = expression.slice(1, -1);
+	}
+	if (expression.length !== 1 || expression[0].type !== "identifier") return null;
+	const token = expression[0];
+	const declaration = resolveVariable(variables, token.value, token.start);
+	if (declaration && declaration.isArray) return token;
+	const indexed = workspaceVariableEntries.get(token.value) || [];
+	const includedArray = indexed.find(entry => entry.isArray &&
+		(isAlwaysAvailableSource(entry.source) || isFunctionSourceIncluded(entry.source, includes, token.start)));
+	return includedArray ? token : null;
 }
 
 /**
@@ -864,6 +1003,7 @@ function findInvalidDefineTokens(tokens, sourceText) {
  * @param {Array<object>} [functionCatalog=[]] Bundled engine/helper function catalogue.
  * @param {Map<string, object[]>} [workspaceVariableEntries] Global variables indexed from workspace source files.
  * @returns {Array<*>} VS Code diagnostics for the document.
+ 
  * @param {Array<string | {path:string, offset:number}> | null} visibilityIncludes Optional ordered include list used to resolve visible standard and workspace declarations.
  */
 function analyzeDocument(VSCODE, document, parsed, functions, constants, workspaceFunctionEntries = new Map(), functionCatalog = [], workspaceVariableEntries = new Map(), visibilityIncludes = null) {
@@ -889,6 +1029,11 @@ function analyzeDocument(VSCODE, document, parsed, functions, constants, workspa
 			includes.push({ path: String(path), offset: typeof entry === "object" && Number.isFinite(entry.offset) ? entry.offset : -1 });
 		}
 	}
+	const visibleConstants = new Map();
+	for (const [name, constant] of constants || []) {
+		if (isConstantVisible(constant, parsed, includes)) visibleConstants.set(name, constant);
+	}
+	for (const [name, constant] of parsed.constants || []) visibleConstants.set(name, constant);
 
 	const forLoopDeclarations = config.get("checkForLoopIntDeclarations", true)
 		? findForLoopIntDeclarations(tokens, sourceText) : [];
@@ -905,6 +1050,20 @@ function analyzeDocument(VSCODE, document, parsed, functions, constants, workspa
 			diagnostics.push(diagnostic(VSCODE, document, token,
 				"Invalid for-loop separators. Use semicolons between the initializer, condition and increment expressions, not commas.",
 				VSCODE.DiagnosticSeverity.Error, "lgc.invalidForLoopSeparator"));
+		}
+	}
+	if (config.get("checkControlSyntax", true)) {
+		for (const token of findEmptyControlConditionTokens(tokens, sourceText)) {
+			diagnostics.push(diagnostic(VSCODE, document, token,
+				`Control statement '${token.value}' requires a non-empty condition.`,
+				VSCODE.DiagnosticSeverity.Error, "lgc.emptyControlCondition"));
+		}
+	}
+	if (config.get("checkEmptyAssignments", true)) {
+		for (const token of findEmptyAssignmentTokens(tokens, sourceText)) {
+			diagnostics.push(diagnostic(VSCODE, document, token,
+				"Assignment is missing a value after '='.",
+				VSCODE.DiagnosticSeverity.Error, "lgc.emptyAssignment"));
 		}
 	}
 	if (config.get("checkRepeatedAssignmentOperators", true)) {
@@ -937,8 +1096,21 @@ function analyzeDocument(VSCODE, document, parsed, functions, constants, workspa
 	if (config.get("checkDefineSyntax", true)) {
 		for (const token of findInvalidDefineTokens(tokens, sourceText)) {
 			diagnostics.push(diagnostic(VSCODE, document, token,
-				"Invalid #define syntax. Use '#define NAME value' without '=' or ';'.",
+				"Invalid #define syntax. Use '#define NAME value' with a replacement value, without '=' or ';'; array literals are not supported.",
 				VSCODE.DiagnosticSeverity.Error, "lgc.invalidDefineSyntax"));
+		}
+	}
+	if (config.get("checkArrayDeclarations", true)) {
+		for (const entries of (parsed.variables || new Map()).values()) {
+			for (const entry of entries) {
+				if (!entry.isArray || entry.arraySizeSpecified || entry.initializerEqualsToken) continue;
+				const code = entry.hasBraceInitializer ? "lgc.arrayInitializerMissingEquals" : "lgc.unsizedArrayWithoutInitializer";
+				const message = entry.hasBraceInitializer
+					? `Array '${entry.name}' uses a brace initializer without '='. Write '${entry.name}[] = { 0, 1 };'.`
+					: `Array '${entry.name}' must specify a size or an initializer. Use '${entry.name}[2];' or '${entry.name}[] = { 0, 1 };'.`;
+				diagnostics.push(diagnostic(VSCODE, document, entry.token, message,
+					VSCODE.DiagnosticSeverity.Error, code));
+			}
 		}
 	}
 
@@ -959,8 +1131,8 @@ function analyzeDocument(VSCODE, document, parsed, functions, constants, workspa
 			for (const entry of entries) {
 				if (!entry.initializerEqualsToken || !entry.initializerTokens || !entry.initializerTokens.length) continue;
 				if (entry.token && forLoopVariableOffsets.has(entry.token.start)) continue;
-				if (isCompileTimeConstant(entry.initializerTokens, constants, new Set(), variables)) continue;
-				const reason = explainNonConstantInitializer(entry, constants, variables, functions);
+				if (isCompileTimeConstant(entry.initializerTokens, visibleConstants, new Set(), variables)) continue;
+				const reason = explainNonConstantInitializer(entry, visibleConstants, variables, functions);
 				const data = {
 					name: entry.name,
 					equalsOffset: entry.initializerEqualsToken.start,
@@ -988,6 +1160,26 @@ function analyzeDocument(VSCODE, document, parsed, functions, constants, workspa
 	const checkUnknownTypes = config.get("checkUnknownTypes", true);
 	const checkRepeatedTypes = config.get("checkRepeatedDeclarationTypes", true);
 	const checkStringAddition = config.get("checkStringAdditionTypes", true);
+	if (config.get("checkFunctionDeclarations", true)) {
+		for (const fn of parsed.functions || []) {
+			if (fn.explicitReturnTypeToken && ["int", "string", "char"].includes(fn.explicitReturnTypeToken.value)) {
+				diagnostics.push(diagnostic(VSCODE, document, fn.explicitReturnTypeToken,
+					`Function '${fn.name}' must not declare a return type. LGC function declarations omit the type before the name.`,
+					VSCODE.DiagnosticSeverity.Error, "lgc.functionReturnTypeNotSupported"));
+			}
+			for (const param of fn.params || []) {
+				if (param.isArray && !param.isPointer && param.token) {
+					diagnostics.push(diagnostic(VSCODE, document, param.token,
+						`Array parameter '${param.name}' must be declared through a typed pointer such as 'int *${param.name}', not with '[]'.`,
+						VSCODE.DiagnosticSeverity.Error, "lgc.arrayFunctionParameter"));
+				} else if (!param.hasType && param.token) {
+				diagnostics.push(diagnostic(VSCODE, document, param.token,
+					`Function parameter '${param.name}' must declare a type such as int, string or char.`,
+					VSCODE.DiagnosticSeverity.Error, "lgc.missingFunctionParameterType"));
+				}
+			}
+		}
+	}
 	const excludedUnknownOffsets = new Set();
 	const repeatedTypeDeclarations = checkRepeatedTypes ? findRepeatedDeclaratorTypes(tokens, sourceText) : [];
 	for (const declaration of repeatedTypeDeclarations) {
@@ -997,7 +1189,7 @@ function analyzeDocument(VSCODE, document, parsed, functions, constants, workspa
 			`Do not repeat the type in a comma-separated declaration. Use 'int a, b;' instead of 'int a, int b;'.`,
 			VSCODE.DiagnosticSeverity.Error, "lgc.repeatedDeclaratorType"));
 	}
-	const unsupportedTypeDeclarations = checkUnknownTypes ? findUnsupportedTypeDeclarations(tokens, sourceText, constants, parsed.variables) : [];
+	const unsupportedTypeDeclarations = checkUnknownTypes ? findUnsupportedTypeDeclarations(tokens, sourceText, visibleConstants, parsed.variables) : [];
 	for (const declaration of unsupportedTypeDeclarations) {
 		excludedUnknownOffsets.add(declaration.typeToken.start);
 		excludedUnknownOffsets.add(declaration.nameToken.start);
@@ -1006,7 +1198,7 @@ function analyzeDocument(VSCODE, document, parsed, functions, constants, workspa
 			VSCODE.DiagnosticSeverity.Error, "lgc.unknownVariableType"));
 	}
 	if (checkStringAddition) {
-		for (const token of findMixedStringAdditionTokens(tokens, variables, functions, constants)) {
+		for (const token of findMixedStringAdditionTokens(tokens, variables, functions, visibleConstants)) {
 			diagnostics.push(diagnostic(VSCODE, document, token,
 				`Cannot add an integer to a string in LGC. Convert the number explicitly with itoa(value), for example: "text" + itoa(10).`,
 				VSCODE.DiagnosticSeverity.Error, "lgc.stringIntegerAddition"));
@@ -1022,6 +1214,34 @@ function analyzeDocument(VSCODE, document, parsed, functions, constants, workspa
 		if (close < 0) continue;
 		const args = splitTokenArguments(tokens, i + 2, close);
 		const fn = resolveVisibleFunction(token.value, token, parsed, functions, functionCatalog, workspaceFunctionEntries, includes);
+		if (fn && config.get("checkArrayArguments", true)) {
+			for (let argIndex = 0; argIndex < args.length; argIndex++) {
+				const argument = args[argIndex];
+				const arrayToken = findArrayArgumentToken(argument, variables, workspaceVariableEntries, includes);
+				const parameter = fn.params?.[argIndex];
+				const requiresPointer = Boolean(parameter && parameter.isPointer);
+				if (arrayToken && !requiresPointer) {
+					diagnostics.push(diagnostic(VSCODE, document, arrayToken,
+						`Array '${arrayToken.value}' can only be passed to a pointer parameter. Declare the receiving parameter as 'int *name' (or the matching element type).`,
+						VSCODE.DiagnosticSeverity.Error, "lgc.arrayFunctionArgument"));
+					continue;
+				}
+				if (requiresPointer && !arrayToken) {
+					const isAddressExpression = argument[0] && argument[0].value === "&";
+					const firstVariable = argument[0] && argument[0].type === "identifier"
+						? resolveVariable(variables, argument[0].value, argument[0].start) : null;
+					const startsWithArrayPointer = Boolean(firstVariable && firstVariable.isArray);
+					const argumentType = expressionType(argument, variables, functions, visibleConstants,
+						argument[0] ? argument[0].start : token.start);
+					if (!isAddressExpression && !startsWithArrayPointer && ["int", "string", "char"].includes(argumentType)) {
+						const argumentToken = argument.find(item => item.type === "identifier" || item.type === "number" || item.type === "string" || item.type === "char") || token;
+						diagnostics.push(diagnostic(VSCODE, document, argumentToken,
+							`Pointer parameter '${parameter.name}' requires an array or pointer expression. Pass a declared array or an address expression instead of a scalar value.`,
+							VSCODE.DiagnosticSeverity.Error, "lgc.pointerArgumentRequiresArray"));
+					}
+				}
+			}
+		}
 		if (!fn) {
 			const futureLocal = (parsed.functions || []).find(item => item.name === token.value && item.offset > token.start);
 			const indexedExternal = (workspaceFunctionEntries.get(token.value) || []).find(item => item.source);
@@ -1055,7 +1275,7 @@ function analyzeDocument(VSCODE, document, parsed, functions, constants, workspa
 				const expected = fn.params[argIndex].type;
 				if (!["int", "string", "char"].includes(expected)) continue;
 				const argument = args[argIndex];
-				const actual = expressionType(argument, variables, functions, constants, argument[0] ? argument[0].start : token.start);
+				const actual = expressionType(argument, variables, functions, visibleConstants, argument[0] ? argument[0].start : token.start);
 				if (actual !== "unknown" && !areTypesCompatible(expected, actual)) {
 					diagnostics.push(diagnostic(VSCODE, document, args[argIndex][0],
 						`Argument ${argIndex + 1} of ${token.value} expects ${expected}, but the expression is ${actual}.`, VSCODE.DiagnosticSeverity.Error, "lgc.argumentTypeMismatch"));
@@ -1079,7 +1299,7 @@ function analyzeDocument(VSCODE, document, parsed, functions, constants, workspa
 				if (nesting === 0 && (value === ";" || value === ",")) break;
 			}
 			const rhsTokens = tokens.slice(i + 1, end);
-			const actual = expressionType(rhsTokens, variables, functions, constants, rhsTokens[0] ? rhsTokens[0].start : tokens[i].start);
+			const actual = expressionType(rhsTokens, variables, functions, visibleConstants, rhsTokens[0] ? rhsTokens[0].start : tokens[i].start);
 			if (actual !== "unknown" && !areTypesCompatible(target.type, actual)) {
 				diagnostics.push(diagnostic(VSCODE, document, tokens[i - 1],
 					`Cannot assign ${actual} to ${target.type} variable '${tokens[i - 1].value}'.`, VSCODE.DiagnosticSeverity.Error, "lgc.assignmentTypeMismatch"));
@@ -1087,7 +1307,7 @@ function analyzeDocument(VSCODE, document, parsed, functions, constants, workspa
 		}
 	}
 	if (checkUnknownVariables) {
-		for (const token of findUnknownValueIdentifiers(tokens, analysisParsed, constants, functions, sourceText, excludedUnknownOffsets, workspaceVariableEntries, includes)) {
+		for (const token of findUnknownValueIdentifiers(tokens, analysisParsed, visibleConstants, functions, sourceText, excludedUnknownOffsets, workspaceVariableEntries, includes)) {
 			diagnostics.push(diagnostic(VSCODE, document, token,
 				`Unknown variable or value '${token.value}'. Declare it before use or define it as a #define constant.`,
 				VSCODE.DiagnosticSeverity.Error, "lgc.unknownVariable"));
@@ -1102,7 +1322,7 @@ module.exports = {
 	isCompatibleForwardDeclarationPair, functionCollisionReason, explainNonConstantInitializer,
 	addFunctionCollisionDiagnostics, preprocessorLines, findForLoopIntDeclarations,
 	findMissingSemicolonTokens, findRepeatedDeclaratorTypes, findUnsupportedTypeDeclarations,
-	parseIncludeDirectives, isFunctionSourceIncluded, isAlwaysAvailableFunction, resolveVisibleFunction,
-	findUnknownValueIdentifiers, hasVisibleWorkspaceGlobalVariable, createAnalysisVariableMap, findInvalidDefineTokens, leftPlusOperand, rightPlusOperand, findMixedStringAdditionTokens,
+	parseIncludeDirectives, isFunctionSourceIncluded, isConstantVisible, isAlwaysAvailableFunction, resolveVisibleFunction,
+	findUnknownValueIdentifiers, preprocessorDefinedSymbolsByLine, hasVisibleWorkspaceGlobalVariable, createAnalysisVariableMap, findInvalidDefineTokens, findArrayArgumentToken, leftPlusOperand, rightPlusOperand, findMixedStringAdditionTokens,
 	analyzeDocument
 };

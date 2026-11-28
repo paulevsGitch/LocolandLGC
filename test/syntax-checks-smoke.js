@@ -248,3 +248,116 @@ assert(missingArgument && missingArgument.severity === vscode.DiagnosticSeverity
 	"calls missing required arguments must be errors rather than warnings");
 
 console.log("LGC syntax-check smoke tests passed.");
+
+// Version 0.2.0: stricter loop, define, array and expression syntax checks.
+const tooManyForSeparators = "void Test() { for (sprite = FirstSprite(); sprite; sprite; sprite = NextSprite()) { Action(sprite); } }";
+result = analyze(tooManyForSeparators);
+assert(result.diagnostics.some(item => item.code === "lgc.invalidForLoopSeparator" && item.severity === vscode.DiagnosticSeverity.Error),
+	"a for header with more than two top-level separators must be rejected");
+
+const incompleteDefine = "#define RAILS_DX\nvoid Test() { int value; value = 1; }";
+result = analyze(incompleteDefine);
+assert(result.diagnostics.some(item => item.code === "lgc.invalidDefineSyntax" && item.severity === vscode.DiagnosticSeverity.Error),
+	"an object-like #define without a replacement value must be rejected");
+
+const arrayDeclarationSource = [
+	"int missingSize[];",
+	"int fixedSize[2];",
+	"int initialized[] = { 0, 1 };",
+	"int missingEquals[] { 41, 69 };"
+].join("\n");
+result = analyze(arrayDeclarationSource);
+assert(result.diagnostics.some(item => item.code === "lgc.unsizedArrayWithoutInitializer"),
+	"an unsized array without an initializer must be rejected");
+assert(result.diagnostics.some(item => item.code === "lgc.arrayInitializerMissingEquals"),
+	"an array brace initializer without '=' must be rejected");
+assert(!result.diagnostics.some(item => item.code === "lgc.unsizedArrayWithoutInitializer" &&
+	(item.message.includes("fixedSize") || item.message.includes("initialized"))),
+	"fixed-size arrays and unsized arrays with '=' initializers must remain valid");
+
+const arrayArgumentSource = [
+	"ConsumeScalar(int value) { return value; }",
+	"void Test() {",
+	"    int values[2];",
+	"    ConsumeScalar(values);",
+	"    ConsumeScalar(values[0]);",
+	"}"
+].join("\n");
+result = analyze(arrayArgumentSource);
+const arrayArgumentErrors = result.diagnostics.filter(item => item.code === "lgc.arrayFunctionArgument");
+assert.strictEqual(arrayArgumentErrors.length, 1, "a whole array must be rejected when the receiving parameter is scalar, while an indexed element remains valid");
+assert(arrayArgumentErrors[0].message.includes("pointer parameter") && arrayArgumentErrors[0].severity === vscode.DiagnosticSeverity.Error,
+	"array-to-scalar mismatches must explain that the callee needs a pointer parameter");
+
+const pointerParameterSource = [
+	"ConsumeArray(int *values) { return values[0]; }",
+	"ForwardArray(int *values) { ConsumeArray(values); return 0; }",
+	"void Test() {",
+	"    int values[2];",
+	"    int scalar;",
+	"    ConsumeArray(values);",
+	"    ConsumeArray(scalar);",
+	"}"
+].join("\n");
+result = analyze(pointerParameterSource);
+const pointerArrayErrors = result.diagnostics.filter(item => item.code === "lgc.arrayFunctionArgument");
+assert.strictEqual(pointerArrayErrors.length, 0, "custom functions with typed pointer parameters must accept whole arrays, including forwarded pointer parameters");
+const pointerScalarErrors = result.diagnostics.filter(item => item.code === "lgc.pointerArgumentRequiresArray");
+assert.strictEqual(pointerScalarErrors.length, 1, "a typed pointer parameter must reject a scalar argument");
+const parsedPointerFunction = result.parsed.functions.find(fn => fn.name === "ConsumeArray");
+assert(parsedPointerFunction && parsedPointerFunction.signature.includes("int *values"),
+	"custom pointer parameter signatures must preserve the pointer declarator");
+assert(parsedPointerFunction.params[0].isPointer && parsedPointerFunction.params[0].acceptsArray &&
+	parsedPointerFunction.params[0].type === "int" && !parsedPointerFunction.params[0].isArray,
+	"a typed pointer parameter must retain its primitive type and explicit pointer metadata");
+assert(result.parsed.variables.get("values").some(item => item.isArray && item.isLocal),
+	"pointer parameters must resolve as array-like values inside their function bodies");
+
+const engineArrayFunctions = require("../data/functions.json").filter(item =>
+	["arr_cpp", "arr_gettype", "BuildTrain", "StartCreateTrain", "UniqueNum"].includes(item.name));
+result = analyze("void Test() { int train[4]; arr_cpp(train, train); arr_gettype(train, 1); BuildTrain(0, train); StartCreateTrain(train, 0, 0, 0); UniqueNum(train); }", engineArrayFunctions);
+assert(!result.diagnostics.some(item => item.code === "lgc.arrayFunctionArgument" || item.code === "lgc.pointerArgumentRequiresArray"),
+	"standard engine functions declared with pointer parameters must accept whole array arguments");
+assert(engineArrayFunctions.every(fn => fn.params.some(param => param.isPointer && param.acceptsArray && param.type === "int" && !param.isArray)),
+	"standard array-accepting parameters must declare typed pointer metadata in the catalogue");
+
+const arrayParameterSource = "Consume(int values[]) { return 0; }";
+result = analyze(arrayParameterSource);
+assert(result.diagnostics.some(item => item.code === "lgc.arrayFunctionParameter"),
+	"array parameters using [] syntax must be rejected in favour of typed pointers");
+const pointerParameterDeclaration = "Consume(int *values) { return values[0]; }";
+result = analyze(pointerParameterDeclaration);
+assert(!result.diagnostics.some(item => item.code === "lgc.arrayFunctionParameter"),
+	"typed pointer parameters must be accepted in custom function declarations");
+
+const typedFunctionSource = "int Hash21(int x, int y) { return x + y; }";
+result = analyze(typedFunctionSource);
+assert(result.diagnostics.some(item => item.code === "lgc.functionReturnTypeNotSupported"),
+	"a primitive return type before a function name must be rejected");
+
+const missingParameterTypeSource = "PlaceDepo(int prev_direction, next_direction) { return prev_direction; }";
+result = analyze(missingParameterTypeSource);
+assert(result.diagnostics.some(item => item.code === "lgc.missingFunctionParameterType" && item.message.includes("next_direction")),
+	"every function parameter must declare its type");
+
+const undefinedDefineSource = "void Test() { int value; value = NO_DEF + 10; }";
+result = analyze(undefinedDefineSource);
+assert(result.diagnostics.some(item => item.code === "lgc.unknownVariable" && item.message.includes("NO_DEF")),
+	"an uppercase identifier without a declaration or #define must be reported as unknown");
+
+const defineArraySource = "#define RAILS { 41, 69 }\n";
+result = analyze(defineArraySource);
+assert(result.diagnostics.some(item => item.code === "lgc.invalidDefineSyntax"),
+	"array literals are not valid #define replacement values");
+
+const emptyAssignmentSource = "void Test() { int rails_dir; rails_dir = ; }";
+result = analyze(emptyAssignmentSource);
+assert(result.diagnostics.some(item => item.code === "lgc.emptyAssignment" && item.severity === vscode.DiagnosticSeverity.Error),
+	"an assignment with an empty right-hand side must be rejected");
+
+const emptyControlSource = "void Test() { if () { Action(); } while () Action(); }";
+result = analyze(emptyControlSource);
+assert.strictEqual(result.diagnostics.filter(item => item.code === "lgc.emptyControlCondition").length, 2,
+	"if() and while() require non-empty conditions");
+assert(!analyze("void Test() { for (;;) { Action(); } }").diagnostics.some(item => item.code === "lgc.emptyControlCondition"),
+	"the deliberately empty clauses in for(;;) remain valid");

@@ -246,6 +246,8 @@ assert.deepStrictEqual(findUnsupportedTypeDeclarations(externalMacroTokens, exte
 // File-scope globals and function-local comma declarations must both bind correctly.
 const planTaken = `
 #define ARR_LENGTH 128
+#define PLANS 2
+#define ATT_DEPO_CREATED 900
 int ai_trains_type[ARR_LENGTH];
 PlanTaken(int t)
 {
@@ -269,6 +271,7 @@ assert.deepStrictEqual(result.diagnostics.filter(item => item.code === "lgc.unkn
 	"PlanTaken's file-scope array and indexed workspace globals must not be unknown");
 
 const captureTrain = `
+#define CAPTURE_HIGH 100
 CaptureTrain(int x,int y,int r)
 {
   int u,dx,dy,found;
@@ -329,8 +332,11 @@ assert.deepStrictEqual(result.diagnostics.filter(item => item.code === "lgc.unkn
 
 // Representative helper functions (ported as inline snippets, not fixture files).
 const helperSamples = [
-	`MissionMusic()\n{\n  music_turn++;\n  if( music_turn>=MUSIC_FILES ) music_turn=0;\n  if( music_turn==0 ) return MUSIC_FILE0;\n  if( music_turn==1 ) return MUSIC_FILE1;\n  return \"\";\n}`,
-	`ArrivalsLeft(int army)\n{\n  int i,n;\n  n=0;\n  for( i=0; i<ARRIVALS; i++ )\n    if( arrival_army[i]==army && (arrival_x[i] || arrival_y[i]) )\n      if( !arrival_times[i] || arrival_done[i]<arrival_times[i] )\n        if( !arrival_if[i] || arrival_or[i] || ArrivalIf(i) ) n++;\n  return n;\n}`,
+	`#define MUSIC_FILES 2
+#define MUSIC_FILE0 0
+#define MUSIC_FILE1 1
+MissionMusic()\n{\n  music_turn++;\n  if( music_turn>=MUSIC_FILES ) music_turn=0;\n  if( music_turn==0 ) return MUSIC_FILE0;\n  if( music_turn==1 ) return MUSIC_FILE1;\n  return \"\";\n}`,
+	`#define ARRIVALS 16\nArrivalsLeft(int army)\n{\n  int i,n;\n  n=0;\n  for( i=0; i<ARRIVALS; i++ )\n    if( arrival_army[i]==army && (arrival_x[i] || arrival_y[i]) )\n      if( !arrival_times[i] || arrival_done[i]<arrival_times[i] )\n        if( !arrival_if[i] || arrival_or[i] || ArrivalIf(i) ) n++;\n  return n;\n}`,
 	`PlanLoco(int u)\n{\n  int c,v;\n  for( c=Action(u,ACT_FIRST_ENGINE); c; c=Action(c,ACT_NEXT_ENGINE) )\n  {\n    v=GetUnitVid(c);\n    if( v==5 || v==10 || v==97 ) return c;\n  }\n  return u;\n}`
 ];
 const embeddedGlobals = [
@@ -416,7 +422,7 @@ assert.strictEqual(result.diagnostics.filter(item => item.code === "lgc.assignme
 
 // Regression for the chained multiplication in CaptureLine. All locals are declared
 // together before #ifdef; the declaration must remain visible inside nested blocks.
-const captureLine = `CaptureLine(int b)
+const captureLine = `#define PUSH_LINES 8\nCaptureLine(int b)
 {
   int i,v,x,y,dx,dy,ex,ey,vx,vy,s,l,t,d,best,found;
   v=GetUnitVid(b);

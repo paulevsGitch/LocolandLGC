@@ -1,6 +1,6 @@
 "use strict";
 
-/** @type {typeof import("./lazy.js")} */
+/** @type {typeof import("./lazy")} */
 const { Lazy } = require("./lazy");
 
 /**
@@ -100,9 +100,14 @@ class SourcePosition {
  * A parameter in an LGC function signature.
  *
  * @property {string} name Parameter identifier.
- * @property {LgcType} type Declared primitive type, or `unknown` when it cannot be established.
+ * @property {LgcType} type Declared primitive element type, or `unknown` when it cannot be established.
  * @property {boolean} optional Whether the declaration has a default value.
  * @property {string|null} default Default-value source text, or `null` when required.
+ * @property {boolean} hasType Whether a primitive type is explicitly written in the declaration.
+ * @property {boolean} isArray Whether the parameter uses an unsupported `[]` declarator.
+ * @property {boolean} isPointer Whether the parameter is declared with a typed `*` pointer.
+ * @property {boolean} acceptsArray Whether a whole array may be passed to this parameter.
+ * @property {Token|null} token Parameter-name token for source diagnostics.
  */
 class LgcParameter {
 	/**
@@ -111,12 +116,23 @@ class LgcParameter {
 	 * @param {LgcType} [data.type="unknown"] Declared or inferred primitive type.
 	 * @param {boolean} [data.optional=false] Whether a default value is present.
 	 * @param {string|null} [data.default=null] Original default-value expression.
+	 * @param {boolean} [data.hasType=false] Whether an explicit primitive type is present.
+	 * @param {boolean} [data.isArray=false] Whether the parameter uses an unsupported `[]` declarator.
+	 * @param {boolean} [data.isPointer=false] Whether the parameter is declared with a typed `*` pointer.
+	 * @param {boolean} [data.acceptsArray=false] Whether this parameter accepts a whole array through a pointer.
+	 * @param {Token|null} [data.token=null] Parameter-name token.
 	 */
-	constructor({ name, type = "unknown", optional = false, default: defaultValue = null } = {}) {
+	constructor({ name, type = "unknown", optional = false, default: defaultValue = null,
+		hasType = false, isArray = false, isPointer = false, acceptsArray = false, token = null } = {}) {
 		this.name = name;
 		this.type = type;
 		this.optional = optional;
 		this.default = defaultValue;
+		this.hasType = hasType;
+		this.isArray = isArray;
+		this.isPointer = Boolean(isPointer);
+		this.acceptsArray = this.isPointer && Boolean(acceptsArray || isPointer);
+		this.token = token;
 	}
 }
 
@@ -138,6 +154,7 @@ class LgcParameter {
  * @property {number} [offset] Function-name source offset.
  * @property {number|null} [bodyOpenOffset] Function body opening-brace offset.
  * @property {number|null} [bodyCloseOffset] Exclusive end of the function body.
+ * @property {Token|null} [explicitReturnTypeToken] Explicit return-type token preceding a definition.
  * @property {boolean} [external] Whether this is an external engine prototype.
  * @property {string[]} [preprocessorGuards] Conditional fallback guards surrounding the declaration.
  */
@@ -193,6 +210,8 @@ class Scope {
  * @property {number|null} initializerStart First initializer token offset.
  * @property {number|null} initializerEnd Exclusive end of the final initializer token.
  * @property {boolean} isArray Whether the declarator declares an array.
+ * @property {boolean} arraySizeSpecified Whether the array declares an explicit non-empty size.
+ * @property {boolean} hasBraceInitializer Whether a brace initializer follows without an equals sign.
  * @property {number} declaratorCount Number of comma-separated declarators in the statement.
  * @property {Token|null} declarationSemicolonToken Statement terminator used by Quick Fix.
  * @property {Token|null} declarationTypeToken Type token used to recover declaration indentation.
@@ -213,6 +232,8 @@ class VariableDeclaration {
 	 * @param {number|null} [data.initializerStart=null] First initializer token offset.
 	 * @param {number|null} [data.initializerEnd=null] Exclusive end of initializer tokens.
 	 * @param {boolean} [data.isArray=false] Whether this is an array declaration.
+	 * @param {boolean} [data.arraySizeSpecified=false] Whether an explicit array size is present.
+	 * @param {boolean} [data.hasBraceInitializer=false] Whether a brace initializer omits the required equals sign.
 	 * @param {number} [data.declaratorCount=1] Number of declarators in the statement.
 	 * @param {Token|null} [data.declarationSemicolonToken=null] Declaration terminator.
 	 * @param {Token|null} [data.declarationTypeToken=null] Declared type token.
@@ -222,7 +243,7 @@ class VariableDeclaration {
 	constructor({
 		name, type = "unknown", token, scope, visibleFrom, declarationOffset,
 		initializerTokens = [], initializerEqualsToken = null, initializerStart = null, initializerEnd = null,
-		isArray = false, declaratorCount = 1, declarationSemicolonToken = null,
+		isArray = false, arraySizeSpecified = false, hasBraceInitializer = false, declaratorCount = 1, declarationSemicolonToken = null,
 		declarationTypeToken = null, isLocal = false, isStatic = false
 	} = {}) {
 		this.name = name;
@@ -236,6 +257,8 @@ class VariableDeclaration {
 		this.initializerStart = initializerStart;
 		this.initializerEnd = initializerEnd;
 		this.isArray = isArray;
+		this.arraySizeSpecified = arraySizeSpecified;
+		this.hasBraceInitializer = hasBraceInitializer;
 		this.declaratorCount = declaratorCount;
 		this.declarationSemicolonToken = declarationSemicolonToken;
 		this.declarationTypeToken = declarationTypeToken;

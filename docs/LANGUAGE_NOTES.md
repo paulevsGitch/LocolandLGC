@@ -83,7 +83,7 @@ The supplied scripts show several legacy aliases and macros, including lowercase
 
 - Variables declared at file scope are visible to functions in that file after their declaration. Function parameters are visible throughout the function body.
 - Local declarations are associated with their enclosing brace scope. An inner declaration shadows an outer declaration only inside the inner block; leaving the block restores the outer binding. Same-named locals in different functions are independent.
-- The analyzer recognizes comma-separated declarations, primitive arrays, `static`/`extern` declarations and the observed primitive types `int`, `string` and `char`. Pointer and reference declarations remain `unknown`.
+- The analyzer recognizes comma-separated declarations, primitive arrays, `static`/`extern` declarations and the observed primitive types `int`, `string` and `char`. Local pointer/reference declarations remain conservatively typed as `unknown`; typed function pointer parameters preserve their declared primitive element type.
 - Character literals have type `char`; integer literals have type `int`; string literals have type `string`. Numeric `int`/`char` conversions are treated as compatible, following C-like integer promotion behavior.
 - For script functions without an explicit return type, the analyzer infers a return type only when every observed `return` expression resolves to the same known primitive type. Mixed or unresolved return expressions remain `unknown`.
 - Array indexing preserves the primitive element type. Pointer operations and more complex engine-specific expressions remain `unknown`.
@@ -178,3 +178,13 @@ When a known signature requires more arguments than a call supplies, the call is
 The function, constant and game-global JSON catalogues record explicit types and source files. Function records include typed parameter lists and a return type; uncertain engine return types deliberately remain `unknown`. Constant records use `int`, `string`, `char` or `function` for macro aliases. Global-variable records include the declared primitive type and an `isArray` flag. The generated reference tables are maintained in `docs/FUNCTIONS.md`, `docs/CONSTANTS.md` and `docs/GLOBAL_VARIABLES.md`.
 
 All source-module functions and methods have JSDoc with typed parameters and return values. Module-level imports, constants and shared state are also annotated with JSDoc types; semantic model properties are explicitly typed in `src/models.js`.
+
+
+## Trigonometric function ranges
+
+`Sin(angle)` and `Cos(angle)` accept an integer angle in the range `0` to `256`. Both functions return the corresponding sine or cosine scaled by `1024`, so the result is in the range `-1024` to `1024`. This range and scale are documented in the original `export.lgc` comments.
+
+
+### Array arguments
+
+Any function, including a user-defined function, can receive an entire array through a typed pointer parameter, for example `Consume(int *values)`. The array argument is valid only when the corresponding parameter uses `*`; passing an array to a scalar parameter is an error. Conversely, a known scalar argument cannot be passed to a pointer parameter. Array-parameter declarators such as `int values[]` are rejected in favour of explicit pointer syntax. Standard APIs use the same `isPointer` and `acceptsArray` metadata in `data/functions.json`.

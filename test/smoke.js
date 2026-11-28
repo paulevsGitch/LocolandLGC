@@ -38,7 +38,7 @@ Module._load = function(request, parent, isMain) {
 	return originalLoad.call(this, request, parent, isMain);
 };
 
-const extension = require("../src/extension");
+const extension = require("../src/extension.js");
 Module._load = originalLoad;
 
 const {
@@ -210,6 +210,7 @@ function makeDocumentForText(text) {
 // Non-constant initializers must be reported while literals, macros and constant arrays remain valid.
 const initializerSource = [
 	"#define BASE_VALUE 3",
+	"#define FLY_COUNT1 1",
 	"int globalValue = BASE_VALUE + 2;",
 	"int values[] = {0, BASE_VALUE, -2};",
 	"int buildFlagValue = FLY_COUNT1;",

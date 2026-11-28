@@ -10,8 +10,17 @@ const { ActiveFunctionCall } = require("./models");
 const { KEYWORDS } = require("./language-constants");
 /** @type {typeof import("./lexer")} */
 const { tokenize } = require("./lexer");
-/** @type {typeof import("./refactor.js")} */
-const { renameVariableEdits, codeActionsForDiagnostics, findVariableAt } = require("./refactor");
+/** @type {typeof import("./refactor")} */
+const {
+	renameVariableEdits, renameDefineEdits, renameFunctionEdits,
+	codeActionsForDiagnostics, findVariableAt
+} = require("./refactor");
+/** @type {typeof import("./analyzer")} */
+const { parseIncludeDirectives, isFunctionSourceIncluded, isConstantVisible } = require("./analyzer");
+/** @type {typeof import("./header-symbols")} */
+const { isAlwaysAvailableSource } = require("./header-symbols");
+/** @type {Array<import("./models").GlobalVariableCatalogueEntry>} */
+const GLOBAL_VARIABLE_CATALOG = require("../data/global-variables.json");
 
 /**
  * Builds English Markdown documentation for a function's signature and known metadata.
@@ -123,51 +132,79 @@ function documentPositionFromOffset(vscode, uri, position) {
 	return document ? document.positionAt(typeof position === "number" ? position : 0) : new vscode.Position(0, 0);
 }
 
-/** VS Code document-formatting provider for LGC files. */
+/**
+ * Resolves every formatter option from the document and current editor preferences.
+ * @param {*} vscode VS Code API namespace.
+ * @param {*} document LGC text document.
+ * @param {*} formattingOptions VS Code editor formatting options.
+ * @returns {import("./formatter").FormatterOptions} Normalised formatter configuration.
+ */
+function formatOptionsFor(vscode, document, formattingOptions) {
+	const config = vscode.workspace.getConfiguration("lgc.format", document.uri);
+	const style = config.get("indentStyle", "editor");
+	const size = config.get("indentSize", 0);
+	return {
+		indentStyle: style === "editor" ? (formattingOptions && formattingOptions.insertSpaces === false ? "tabs" : "spaces") : style,
+		indentSize: size > 0 ? size : (formattingOptions && formattingOptions.tabSize ? formattingOptions.tabSize : 4),
+		braceStyle: config.get("braceStyle", "sameLine"),
+		spaceBeforeParens: config.get("spaceBeforeParens", "control"),
+		spaceInsideParentheses: config.get("spaceInsideParentheses", false),
+		spaceInsideBrackets: config.get("spaceInsideBrackets", false),
+		spaceAroundOperators: config.get("spaceAroundOperators", true),
+		spaceAfterComma: config.get("spaceAfterComma", true),
+		spaceBeforeColon: config.get("spaceBeforeColon", true),
+		spaceAfterColon: config.get("spaceAfterColon", true),
+		blankLinesBetweenFunctions: config.get("blankLinesBetweenFunctions", 1),
+		preserveBlankLines: config.get("preserveBlankLines", true),
+		maxBlankLines: config.get("maxBlankLines", 1),
+		indentCaseLabels: config.get("indentCaseLabels", false),
+		keepEmptyBlocksSingleLine: config.get("keepEmptyBlocksSingleLine", true),
+		insertFinalNewline: config.get("insertFinalNewline", true)
+	};
+}
+
+/** VS Code document- and range-formatting provider for LGC files. */
 class FormattingProvider {
 	/** @param {*} vscode VS Code API namespace. */
 	constructor(vscode) { this.vscode = vscode; }
 	/**
-	 * Formats a document using workspace settings and editor indentation preferences.
+	 * Formats a complete document using workspace settings and editor indentation preferences.
 	 * @param {*} document LGC text document.
 	 * @param {*} formattingOptions VS Code editor formatting options.
 	 * @returns {Array<*>} A replacement edit, or an empty array when the text is unchanged.
 	 */
 	provideDocumentFormattingEdits(document, formattingOptions) {
-		const vscode = this.vscode;
-		const config = vscode.workspace.getConfiguration("lgc.format", document.uri);
 		const source = document.getText();
-		const style = config.get("indentStyle", "editor");
-		const size = config.get("indentSize", 0);
-		const formatted = formatLgcText(source, {
-			indentStyle: style === "editor" ? (formattingOptions && formattingOptions.insertSpaces === false ? "tabs" : "spaces") : style,
-			indentSize: size > 0 ? size : (formattingOptions && formattingOptions.tabSize ? formattingOptions.tabSize : 4),
-			braceStyle: config.get("braceStyle", "sameLine"),
-			spaceBeforeParens: config.get("spaceBeforeParens", "control"),
-			spaceInsideParentheses: config.get("spaceInsideParentheses", false),
-			spaceInsideBrackets: config.get("spaceInsideBrackets", false),
-			spaceAroundOperators: config.get("spaceAroundOperators", true),
-			spaceAfterComma: config.get("spaceAfterComma", true),
-			spaceBeforeColon: config.get("spaceBeforeColon", true),
-			spaceAfterColon: config.get("spaceAfterColon", true),
-			blankLinesBetweenFunctions: config.get("blankLinesBetweenFunctions", 1),
-			preserveBlankLines: config.get("preserveBlankLines", true),
-			maxBlankLines: config.get("maxBlankLines", 1),
-			indentCaseLabels: config.get("indentCaseLabels", false),
-			keepEmptyBlocksSingleLine: config.get("keepEmptyBlocksSingleLine", true),
-			insertFinalNewline: config.get("insertFinalNewline", true)
-		});
+		const formatted = formatLgcText(source, formatOptionsFor(this.vscode, document, formattingOptions));
 		if (formatted === source) return [];
-		return [vscode.TextEdit.replace(new vscode.Range(document.positionAt(0), document.positionAt(source.length)), formatted)];
+		return [this.vscode.TextEdit.replace(
+			new this.vscode.Range(document.positionAt(0), document.positionAt(source.length)), formatted)];
+	}
+	/**
+	 * Formats only the selected source range with the same options as whole-document formatting.
+	 * @param {*} document LGC text document.
+	 * @param {*} range Selected range to format.
+	 * @param {*} formattingOptions VS Code editor formatting options.
+	 * @returns {Array<*>} A range replacement edit, or an empty array when unchanged.
+	 */
+	provideDocumentRangeFormattingEdits(document, range, formattingOptions) {
+		const source = document.getText(range);
+		const options = formatOptionsFor(this.vscode, document, formattingOptions);
+		// A selection is not the end of the document; do not inject the document's final newline.
+		options.insertFinalNewline = false;
+		const formatted = formatLgcText(source, options);
+		if (formatted === source) return [];
+		return [this.vscode.TextEdit.replace(range, formatted)];
 	}
 }
 
-/** Completion provider for engine APIs, helper functions, constants and language keywords. */
+/** Completion provider for contextual variables, engine APIs, helper functions and constants. */
 class CompletionProvider {
 	/** @param {*} vscode VS Code API namespace. @param {*} documentCache Parsed-document cache. */
 	constructor(vscode, documentCache) { this.vscode = vscode; this.documentCache = documentCache; }
 	/**
-	 * Provides completion candidates filtered by the identifier prefix at the cursor.
+	 * Provides context-ranked completion candidates. Local bindings precede current-script symbols,
+	 * included-script globals follow, and standard-header globals/constants appear last.
 	 * @param {*} document LGC text document.
 	 * @param {*} position Cursor position.
 	 * @returns {*} VS Code completion list.
@@ -175,20 +212,74 @@ class CompletionProvider {
 	provideCompletionItems(document, position) {
 		const vscode = this.vscode;
 		const cached = this.documentCache.get(document);
+		const parsed = cached.parsedSource;
 		const functions = cached.functionsMap.get();
 		const constants = cached.constantsMap.get();
 		const prefixRange = wordRangeAt(vscode, document, position);
 		const prefix = prefixRange ? document.getText(prefixRange) : "";
+		const offset = document.offsetAt(position);
+		const sourceText = document.getText();
+		const includes = parseIncludeDirectives(sourceText);
+		const workspaceIndex = this.documentCache.workspaceIndex;
 		const items = [];
-		for (const fn of functions.values()) {
-			if (!prefix || fn.name.toLowerCase().startsWith(prefix.toLowerCase())) items.push(completionForFunction(vscode, fn));
+		const addedVariables = new Set();
+		const addedConstants = new Set();
+		const addVariable = (name, type, isArray, priority, description = "") => {
+			if (addedVariables.has(name) || (prefix && !name.toLowerCase().startsWith(prefix.toLowerCase()))) return;
+			addedVariables.add(name);
+			const item = new vscode.CompletionItem(name, vscode.CompletionItemKind.Variable);
+			item.detail = `${type}${isArray ? "[]" : ""} variable`;
+			if (description) item.documentation = new vscode.MarkdownString(description);
+			item.sortText = `${priority}_${name}`;
+			items.push(item);
+		};
+		const addConstant = (constant, priority) => {
+			if (!constant || !constant.name || addedConstants.has(constant.name) ||
+				(prefix && !constant.name.toLowerCase().startsWith(prefix.toLowerCase()))) return;
+			addedConstants.add(constant.name);
+			const item = new vscode.CompletionItem(constant.name, vscode.CompletionItemKind.Constant);
+			item.detail = constant.value ? `LGC constant = ${constant.value}` : "LGC constant";
+			item.documentation = new vscode.MarkdownString(constant.description || "Game-script constant.");
+			item.sortText = `${priority}_${constant.name}`;
+			items.push(item);
+		};
+
+		// Local variables and parameters are ranked above the current file's globals.
+		for (const name of parsed.variables.keys()) {
+			const variable = resolveVariable(parsed.variables, name, offset);
+			if (!variable) continue;
+			const local = variable.isLocal || (variable.scope && variable.scope.depth > 0);
+			addVariable(name, variable.type, variable.isArray, local ? "0" : "1");
+		}
+		for (const [name, constant] of parsed.constants || []) addConstant(constant, "1");
+
+		// Variables and #defines from other workspace files are suggested only after an include.
+		if (workspaceIndex) {
+			for (const [name, entries] of workspaceIndex.workspaceVariableEntries) {
+				const entry = entries.find(candidate => isAlwaysAvailableSource(candidate.source) ||
+					isFunctionSourceIncluded(candidate.source, includes, offset));
+				if (entry) addVariable(name, entry.type || "unknown", Boolean(entry.isArray), "2");
+			}
+			const indexedConstants = workspaceIndex.workspaceConstantEntries || workspaceIndex.workspaceConstants;
+			for (const indexedItems of indexedConstants.values()) {
+				const items = Array.isArray(indexedItems) ? indexedItems : [indexedItems];
+				for (const constant of items) {
+					if (isAlwaysAvailableSource(constant.source) || isFunctionSourceIncluded(constant.source, includes, offset)) {
+						addConstant(constant, "2");
+					}
+				}
+			}
+		}
+		for (const variable of GLOBAL_VARIABLE_CATALOG) {
+			addVariable(variable.name, variable.type, Boolean(variable.isArray), "3", variable.description || "");
 		}
 		for (const constant of constants.values()) {
-			if (!prefix || constant.name.toLowerCase().startsWith(prefix.toLowerCase())) {
-				const item = new vscode.CompletionItem(constant.name, vscode.CompletionItemKind.Constant);
-				item.detail = constant.value ? `LGC constant = ${constant.value}` : "LGC constant";
-				item.documentation = new vscode.MarkdownString(constant.description || "Game-script constant.");
-				item.sortText = `3_${constant.name}`;
+			if (isConstantVisible(constant, parsed, includes, offset)) addConstant(constant, "4");
+		}
+		for (const fn of functions.values()) {
+			if (!prefix || fn.name.toLowerCase().startsWith(prefix.toLowerCase())) {
+				const item = completionForFunction(vscode, fn);
+				item.sortText = `${fn.category === "Workspace function" ? "2" : "5"}_${fn.name}`;
 				items.push(item);
 			}
 		}
@@ -225,7 +316,8 @@ class HoverProvider {
 		const fn = cached.functionsMap.get().get(name);
 		if (fn) return new vscode.Hover(new vscode.MarkdownString(markdownForFunction(fn)), range);
 		const constant = cached.constantsMap.get().get(name);
-		if (constant) {
+		const includes = parseIncludeDirectives(document.getText());
+		if (constant && isConstantVisible(constant, cached.parsedSource, includes, document.offsetAt(position))) {
 			return new vscode.Hover(new vscode.MarkdownString(
 				`**\`${name}\`**\n\n${constant.description || "LGC constant."}` +
 				`${constant.value ? `\n\n**Value:** \`${constant.value}\`` : ""}` +
@@ -266,10 +358,10 @@ class DefinitionProvider {
 	/** @param {*} vscode VS Code API namespace. @param {*} workspaceIndex Workspace declaration index. */
 	constructor(vscode, workspaceIndex) { this.vscode = vscode; this.workspaceIndex = workspaceIndex; }
 	/** Resolves a function reference to its indexed declaration location. 
-	 * @param {import("vscode").TextDocument} document Document containing the requested symbol.
-	 * @param {import("vscode").Position} position Cursor position used to resolve the symbol or call.
-	 * @returns {import("vscode").Definition | null} Definition location, or `null` when no workspace definition is available.
-	 */
+ * @param {import("vscode").TextDocument} document Document containing the requested symbol.
+ * @param {import("vscode").Position} position Cursor position used to resolve the symbol or call.
+ * @returns {import("vscode").Definition | null} Definition location, or `null` when no workspace definition is available.
+ */
 	provideDefinition(document, position) {
 		const vscode = this.vscode;
 		const range = document.getWordRangeAtPosition(position, /[A-Za-z_]\w*/);
@@ -287,9 +379,9 @@ class WorkspaceSymbolProvider {
 	/** @param {*} vscode VS Code API namespace. @param {*} workspaceIndex Workspace declaration index. */
 	constructor(vscode, workspaceIndex) { this.vscode = vscode; this.workspaceIndex = workspaceIndex; }
 	/** Returns workspace function symbols matching the supplied name query. 
-	 * @param {string} query Case-insensitive workspace-symbol search text.
-	 * @returns {import("vscode").SymbolInformation[]} Matching indexed function symbols.
-	 */
+ * @param {string} query Case-insensitive workspace-symbol search text.
+ * @returns {import("vscode").SymbolInformation[]} Matching indexed function symbols.
+ */
 	provideWorkspaceSymbols(query) {
 		const vscode = this.vscode;
 		const symbols = [];
@@ -303,40 +395,71 @@ class WorkspaceSymbolProvider {
 	}
 }
 
-/**
- * F2 rename provider that follows lexical variable bindings rather than matching text globally.
- * Only declared variables and function parameters are renameable through this provider.
- */
-/** Scope-aware F2 rename provider for variable declarations and parameters. */
+/** F2 rename provider for lexical variables, local #defines and user-defined functions. */
 class RenameProvider {
-	/** @param {*} vscode VS Code API namespace. @param {*} documentCache Parsed-document cache. */
-	constructor(vscode, documentCache) { this.vscode = vscode; this.documentCache = documentCache; }
+	/** @param {*} vscode VS Code API namespace. @param {*} documentCache Parsed-document cache.
+	 * @param {Array<object>} functionCatalog Engine function entries. @param {Array<object>} constantCatalog Engine constants.
+	 */
+	constructor(vscode, documentCache, functionCatalog = [], constantCatalog = []) {
+		this.vscode = vscode;
+		this.documentCache = documentCache;
+		this.functionCatalog = functionCatalog;
+		this.constantCatalog = constantCatalog;
+	}
 	/**
-	 * Confirms that the cursor selects a variable binding and returns its rename range.
-	 * @throws {Error} When the selected identifier is not a variable or parameter.
-	 * @param {import("vscode").TextDocument} document Document containing the requested symbol.
-	 * @param {import("vscode").Position} position Cursor position used to resolve the symbol or call.
-	 * @returns {{range: import("vscode").Range, placeholder: string}} Active call range and current parameter placeholder.
+	 * Resolves a selected variable, user macro or user function before renaming.
+	 * Standard engine catalogue symbols are intentionally non-renameable.
+	 * @param {*} document LGC text document.
+	 * @param {*} position Cursor position.
+	 * @returns {{range: *, placeholder: string}} Rename range and current spelling.
+	 * @throws {Error} When the selected identifier is not a user-owned symbol.
 	 */
 	prepareRename(document, position) {
 		const vscode = this.vscode;
 		const range = document.getWordRangeAtPosition(position, /[A-Za-z_]\w*/);
-		if (!range) throw new Error("Place the cursor on a variable name to rename it.");
+		if (!range) throw new Error("Place the cursor on a variable, #define constant or user-defined function to rename it.");
 		const cached = this.documentCache.get(document);
 		const name = document.getText(range);
-		const declaration = findVariableAt(cached.parsedSource, name, document.offsetAt(range.start));
-		if (!declaration) throw new Error("Only variables and parameters can be renamed by this provider.");
-		return { range, placeholder: name };
+		const offset = document.offsetAt(range.start);
+		const parsed = cached.parsedSource;
+		if (findVariableAt(parsed, name, offset)) return { range, placeholder: name };
+		if (this.constantCatalog.some(item => item.name === name)) {
+			throw new Error("Standard engine constants cannot be renamed.");
+		}
+		const defineToken = parsed.tokens.find((token, index) => token.value === name && parsed.tokens[index - 1]?.value === "define");
+		if (defineToken && parsed.constants.has(name)) return { range, placeholder: name };
+		if (this.functionCatalog.some(item => item.name === name)) {
+			throw new Error("Standard engine functions cannot be renamed.");
+		}
+		if ((parsed.functions || []).some(fn => fn.name === name && !fn.external && fn.bodyOpenOffset !== null)) {
+			return { range, placeholder: name };
+		}
+		throw new Error("Only variables, parameters, local #define constants and user-defined functions can be renamed in the current file.");
 	}
-	/** Builds the scope-aware workspace edit for a variable rename. 
-	 * @param {import("vscode").TextDocument} document Document containing the requested symbol.
-	 * @param {import("vscode").Position} position Cursor position used to resolve the symbol or call.
-	 * @param {string} newName Valid identifier to assign to the selected variable.
-	 * @returns {import("vscode").WorkspaceEdit | null} Scope-safe rename edit, or `null` when the cursor is not on a variable.
+	/**
+	 * Builds a rename edit for the selected user-owned symbol.
+	 * @param {*} document LGC text document.
+	 * @param {*} position Cursor position.
+	 * @param {string} newName New identifier spelling.
+	 * @returns {*} VS Code workspace edit.
 	 */
 	provideRenameEdits(document, position, newName) {
-		const parsed = this.documentCache.get(document).parsedSource;
-		return renameVariableEdits(this.vscode, document, parsed, position, newName);
+		const cached = this.documentCache.get(document);
+		const parsed = cached.parsedSource;
+		const range = document.getWordRangeAtPosition(position, /[A-Za-z_]\w*/);
+		if (!range) return null;
+		const name = document.getText(range);
+		const offset = document.offsetAt(range.start);
+		if (findVariableAt(parsed, name, offset)) return renameVariableEdits(this.vscode, document, parsed, position, newName);
+		const isEngineFunction = this.functionCatalog.some(item => item.name === name);
+		if (isEngineFunction) throw new Error("Standard engine functions cannot be renamed.");
+		const isEngineConstant = this.constantCatalog.some(item => item.name === name);
+		if (isEngineConstant) throw new Error("Standard engine constants cannot be renamed.");
+		const defineToken = parsed.tokens.find((token, index) => token.value === name && parsed.tokens[index - 1]?.value === "define");
+		if (defineToken && parsed.constants.has(name)) {
+			return renameDefineEdits(this.vscode, parsed, document, position, newName, this.functionCatalog, this.constantCatalog);
+		}
+		return renameFunctionEdits(this.vscode, parsed, document, position, newName, this.functionCatalog, this.constantCatalog);
 	}
 }
 
@@ -346,11 +469,11 @@ class CodeActionProvider {
 	/** @param {*} vscode VS Code API namespace. @param {Function} parseDocument LGC parser callback. */
 	constructor(vscode, parseDocument) { this.vscode = vscode; this.parseDocument = parseDocument; }
 	/** Provides fixes associated with the current document diagnostics. 
-	 * @param {import("vscode").TextDocument} document Document containing the requested symbol.
-	 * @param {import("vscode").Range} _range Requested selection range; unused because fixes target complete diagnostics.
-	 * @param {import("vscode").CodeActionContext} context Diagnostics and selection context supplied by VS Code.
-	 * @returns {import("vscode").CodeAction[]} Applicable Quick Fix actions for the selected diagnostics.
-	 */
+ * @param {import("vscode").TextDocument} document Document containing the requested symbol.
+ * @param {import("vscode").Range} _range Requested selection range; unused because fixes target complete diagnostics.
+ * @param {import("vscode").CodeActionContext} context Diagnostics and selection context supplied by VS Code.
+ * @returns {import("vscode").CodeAction[]} Applicable Quick Fix actions for the selected diagnostics.
+ */
 	provideCodeActions(document, _range, context) {
 		return codeActionsForDiagnostics(this.vscode, document, context, this.parseDocument);
 	}
@@ -358,6 +481,6 @@ class CodeActionProvider {
 
 module.exports = {
 	markdownForFunction, completionForFunction, wordRangeAt, currentFunctionAt, documentPositionFromOffset,
-	FormattingProvider, CompletionProvider, HoverProvider, SignatureHelpProvider,
+	formatOptionsFor, FormattingProvider, CompletionProvider, HoverProvider, SignatureHelpProvider,
 	DefinitionProvider, WorkspaceSymbolProvider, RenameProvider, CodeActionProvider
 };

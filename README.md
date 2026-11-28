@@ -11,9 +11,11 @@ Language support for Locoland `.lgc` scripts.
 - Signature help, navigation to workspace function declarations and workspace symbol search.
 - Static diagnostics for unmatched delimiters, undeclared variables and unknown types, case-sensitive function names and declaration order, function arity and argument types, assignments to explicitly typed variables, non-constant variable initializers, unsupported `int` declarations in `for` headers, invalid comma separators in `for` clauses, duplicate variable/constant declarations, repeated assignment operators, repeated type names in declarations, mixed string/integer addition and likely missing statement semicolons.
 - Function-name collision diagnostics for duplicate definitions, unsupported overloads and user functions that reuse engine API names. The checker recognizes `#ifndef FunctionName` fallback declarations used by the supplied script library.
-- Scope-aware variable renaming with **F2** and the editor context menu. Only references bound to the selected declaration are renamed, so same-named variables in nested blocks remain untouched.
+- Scope-aware **F2** renaming for variables, user-defined `#define` constants and user-defined functions. Standard engine API symbols are reserved, and variable references follow lexical scope.
 - Snippets for functions, control flow, unit iteration, train iteration and common `Action()` patterns.
-- Configurable source formatting with indentation, brace placement, operator spacing, parenthesis spacing, comma spacing, blank-line and `switch` label options. Formatting preserves string literals, comments and preprocessor directives.
+- Configurable source formatting for whole documents and selected ranges, with indentation, brace placement, operator spacing, parenthesis spacing, comma spacing, blank-line and `switch` label options. Formatting preserves string literals, comments and preprocessor directives.
+- Context-ranked variable completion: local variables and parameters first, then current-script symbols, included scripts, standard globals and engine constants.
+- Separate configurable foreground colours for `int` and `string` variables and parameters.
 
 ## Install from source
 
@@ -32,7 +34,7 @@ The runtime itself uses only the VS Code API and Node.js built-ins.
 
 ## Code formatting
 
-The extension registers an LGC document formatter. Use **LGC: Format Document** from the Command Palette or the standard VS Code **Format Document** command (`Shift+Alt+F` on Windows/Linux, `Shift+Option+F` on macOS). To format every saved `.lgc` file automatically, enable:
+The extension registers LGC document and document-range formatters. Use **LGC: Format Document** from the Command Palette or the standard VS Code **Format Document** command (`Shift+Alt+F` on Windows/Linux, `Shift+Option+F` on macOS). Selecting a section and invoking **Format Selection** formats only the selected range with the same options. To format every saved `.lgc` file automatically, enable:
 
 ```json
 {
@@ -64,6 +66,13 @@ Formatting options are available under **Locoland Logic Script**:
 | `lgc.format.keepEmptyBlocksSingleLine` | `true` | Keep empty blocks as `{}`. |
 | `lgc.format.insertFinalNewline` | `true` | Ensure the formatted file ends with a newline. |
 
+Variable syntax colours are configurable independently of the editor theme defaults:
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `lgc.colors.intVariable` | `#9CDCFE` | Foreground colour for `int` variables and parameters. |
+| `lgc.colors.stringVariable` | `#CE9178` | Foreground colour for `string` variables and parameters. |
+
 Example configuration using Allman braces and tabs:
 
 ```json
@@ -92,7 +101,12 @@ The following settings are available under **Locoland Logic Script**. The test c
 | `lgc.analysis.checkConstantInitializers` | `true` | Report initializers that depend on runtime variables or function calls. Literal values, known `#define` values and constant array initializers are accepted. Unknown all-uppercase identifiers are treated as possible build-time defines. |
 | `lgc.analysis.checkForLoopIntDeclarations` | `true` | Report `for (int i = ...)`; declare `int i;` before the loop and assign `i` in the initializer. |
 | `lgc.analysis.checkSemicolons` | `true` | Report statement lines missing a terminating semicolon. Preprocessor directives and their backslash continuations are ignored. |
-| `lgc.analysis.checkForLoopSeparators` | `true` | Require semicolons between the three clauses of a `for` header; top-level commas are errors. |
+| `lgc.analysis.checkForLoopSeparators` | `true` | Require exactly two top-level semicolons between the three clauses of a `for` header; extra separators and top-level commas are errors. |
+| `lgc.analysis.checkControlSyntax` | `true` | Report empty conditions in `if`, `while` and `switch`; empty `for (;;)` clauses remain valid. |
+| `lgc.analysis.checkEmptyAssignments` | `true` | Report assignments without a right-hand expression, such as `value = ;`. |
+| `lgc.analysis.checkArrayDeclarations` | `true` | Require arrays to specify a size or provide an initializer, and require `=` before brace initializers. |
+| `lgc.analysis.checkArrayArguments` | `true` | Require whole arrays to be passed only to typed pointer parameters such as `int *values`; indexed elements remain valid for scalar parameters. |
+| `lgc.analysis.checkFunctionDeclarations` | `true` | Require untyped function declarations and explicitly typed parameters; accept typed pointer parameters and reject `[]` parameter declarators. |
 | `lgc.analysis.checkDuplicateDeclarations` | `true` | Report repeated variable declarations in the same lexical scope and repeated `#define` names in the same preprocessor branch. Nested shadowing remains valid. |
 | `lgc.analysis.checkRepeatedAssignmentOperators` | `true` | Report adjacent assignment operators such as `value = = expression`. |
 | `lgc.analysis.checkFunctionDeclarationOrder` | `true` | Require a function to be declared before its call; earlier prototypes and `#include`d scripts count. |
@@ -156,9 +170,9 @@ The diagnostic explains that the declaration is interpreted as an assignment to 
 
 Completed declarations, assignments, calls, `return` statements and similar statements must end with `;`. The checker skips preprocessor directives (including `\`-continued directives), blank lines, comments, control-flow/function headers, block braces and lines that appear to continue an expression onto the next line. Since LGC has no formal grammar in the supplied materials, the check is deliberately heuristic; disable it with `lgc.analysis.checkSemicolons` if a project-specific construct is reported incorrectly.
 
-### Rename variables
+### Rename symbols
 
-Place the cursor on a variable name and press **F2**, or choose **LGC: Rename Variable** from the editor context menu. The rename provider follows lexical bindings, including function parameters and nested-block shadowing. It does not rename function names, constants or unrelated variables with the same spelling.
+Place the cursor on a variable, a user-defined `#define` name or a user-defined function name and press **F2**. Variable renames follow lexical bindings, including function parameters and nested-block shadowing. Define and function renames update references in the current script. Standard engine functions and constants are reserved and cannot be renamed.
 
 ## API data and language assumptions
 
@@ -250,3 +264,10 @@ The integration test scans `.lgc` files below folders `l01`–`l20` and prints t
 ### Game-wide global variables
 
 The checker includes a small verified catalogue of game globals in `data/global-variables.json`. This covers variables declared by `header.lgc` (`time_game_total`, `nuke_time`, `end`, `we_are_win`) and the train-tactics globals used by level scripts (`ai_trains`, `ai_trains_task`, `ai_trains_task2`, `ai_trains_type`, `ai_trains_target`, `temp_array`, `stgbeh`). Their type and array metadata are used both for unknown-variable diagnostics and expression type inference.
+
+
+### Array declarations and arguments (0.2.0)
+
+An array must declare its size or provide an initializer, for example `int rails[2];` or `int rails[] = { 0, 1 };`. Brace initialization requires `=`. Any function, including a user-defined function, may receive an entire array when the corresponding parameter is declared as a typed pointer such as `int *values`. The analyzer rejects passing an array to a scalar parameter and rejects passing a known scalar value to a pointer parameter. Array-parameter syntax such as `int values[]` is not accepted; use `int *values`. Standard API parameters use the same explicit pointer metadata in `data/functions.json`.
+
+Function definitions do not declare a return type. Every declared function parameter must have an explicit scalar type. Empty assignments and empty `if`, `while` or `switch` conditions are errors; `for (;;)` remains valid.

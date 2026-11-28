@@ -45,8 +45,9 @@ function relativePath(filePath) {
 function levelDirectoryFor(filePath) {
 	const relative = relativePath(filePath).split("/");
 	if (LEVEL_PATTERN.test(path.basename(root))) return root;
-	const index = relative.findIndex(part => LEVEL_PATTERN.test(part));
-	return index < 0 ? null : path.join(root, ...relative.slice(0, index + 1));
+	return relative.length > 1 && LEVEL_PATTERN.test(relative[0])
+		? path.join(root, relative[0])
+		: null;
 }
 
 function readLgc(filePath) {
@@ -93,6 +94,57 @@ function chooseStandardSources(allFiles) {
 	return { selected, missing };
 }
 
+/**
+ * Resolves an include using the same case-insensitive path semantics as Windows game installs.
+ * Exact relative paths are preferred; a basename fallback is accepted only when unambiguous.
+ * @param {string} includingFile File containing the include directive.
+ * @param {string} includePath Path written in the directive.
+ * @param {string[]} allFiles Every discovered `.lgc` file in the supplied game folder.
+ * @returns {string|null} Resolved include path, or `null` when the source is not present.
+ */
+function resolveIncludedFile(includingFile, includePath, allFiles) {
+	const normalized = String(includePath || "").replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
+	if (!normalized) return null;
+	const relativeCandidates = [
+		normalized,
+		path.posix.normalize(path.posix.join(path.posix.dirname(relativePath(includingFile)), normalized))
+	];
+	for (const candidate of relativeCandidates) {
+		const exact = allFiles.find(filePath => relativePath(filePath).toLowerCase() === candidate);
+		if (exact) return exact;
+	}
+	const suffixMatches = allFiles.filter(filePath => relativePath(filePath).toLowerCase().endsWith(`/${normalized}`));
+	if (suffixMatches.length === 1) return suffixMatches[0];
+	const basename = path.posix.basename(normalized);
+	const basenameMatches = allFiles.filter(filePath => path.basename(filePath).toLowerCase() === basename);
+	return basenameMatches.length === 1 ? basenameMatches[0] : null;
+}
+
+/**
+ * Collects the transitive include closure for one level together with standard header sources.
+ * This includes level-specific declarations such as TrainsTactDeclares and map-local helpers.
+ * @param {string[]} seedFiles Standard sources and scripts belonging to the current level.
+ * @param {string[]} allFiles Every discovered `.lgc` file in the supplied game folder.
+ * @returns {string[]} Unique source paths visible to the level compilation unit.
+ */
+function collectIncludedFiles(seedFiles, allFiles) {
+	const selected = new Set(seedFiles);
+	const queue = [...seedFiles];
+	while (queue.length) {
+		const includingFile = queue.shift();
+		let includes;
+		try { includes = parseIncludeDirectives(readLgc(includingFile)); }
+		catch (_error) { continue; }
+		for (const include of includes) {
+			const resolved = resolveIncludedFile(includingFile, include.path, allFiles);
+			if (!resolved || selected.has(resolved)) continue;
+			selected.add(resolved);
+			queue.push(resolved);
+		}
+	}
+	return [...selected];
+}
+
 function addVariableEntries(target, parsed, source) {
 	for (const [name, declarations] of parsed.variables) {
 		for (const declaration of declarations) {
@@ -134,7 +186,12 @@ let diagnosticFailureCount = 0;
 let parserFailureCount = 0;
 let checkedCount = 0;
 for (const [levelDirectory, levelFiles] of levelGroups) {
-	const contextFiles = [...new Set([...standardFiles, ...levelFiles])];
+	const contextFiles = collectIncludedFiles([...standardFiles, ...levelFiles], allFiles);
+	// Constants are restricted to sources actually included by this level's compilation unit.
+	// The wider context remains useful for shared function/variable indexing, but must not
+	// accidentally make macros from unrelated files visible to every level.
+	const levelIncludeFiles = collectIncludedFiles(levelFiles, allFiles);
+	const levelIncludeSources = new Set(levelIncludeFiles.map(filePath => relativePath(filePath).toLowerCase()));
 	const parsedByPath = new Map();
 	const workspaceFunctions = new Map();
 	const workspaceFunctionEntries = new Map();
@@ -154,11 +211,24 @@ for (const [levelDirectory, levelFiles] of levelGroups) {
 				workspaceFunctionEntries.get(fn.name).push(fn);
 				if (!workspaceFunctions.has(fn.name)) workspaceFunctions.set(fn.name, fn);
 			}
-			for (const [name, constant] of parsed.constants) workspaceConstants.set(name, constant);
+			if (levelIncludeSources.has(relative.toLowerCase())) {
+				for (const [name, constant] of parsed.constants) workspaceConstants.set(name, constant);
+			}
 			addVariableEntries(workspaceVariableEntries, parsed, relative);
 		} catch (error) {
 			console.error(`${relativePath(filePath)}: parser failed: ${error && error.message ? error.message : error}`);
 			parserFailureCount++;
+		}
+	}
+
+	const trainDeclarations = [...levelIncludeFiles].find(filePath =>
+		path.basename(filePath).toLowerCase() === "trainstactdeclares.lgc");
+	if (trainDeclarations) {
+		for (const name of ["ARR_LENGTH", "ATT_MEDIUM_DESANT"]) {
+			if (!workspaceConstants.has(name)) {
+				console.error(`${relativePath(trainDeclarations)}: expected standard #define '${name}' was not indexed`);
+				parserFailureCount++;
+			}
 		}
 	}
 

@@ -220,17 +220,23 @@
 		"params": [
 			{
 				"name": "a1",
-				"type": "unknown",
-				"optional": false
+				"type": "int",
+				"optional": false,
+				"acceptsArray": true,
+				"isArray": false,
+				"isPointer": true
 			},
 			{
 				"name": "a2",
-				"type": "unknown",
-				"optional": false
+				"type": "int",
+				"optional": false,
+				"acceptsArray": true,
+				"isArray": false,
+				"isPointer": true
 			}
 		],
-		"signature": "arr_cpp(unknown a1, unknown a2)",
-		"description": "Copies the train composition values from one integer array into another.",
+		"signature": "arr_cpp(int *a1, int *a2)",
+		"description": "Copies train-composition values from one integer array argument into another. Both parameters explicitly accept arrays.",
 		"category": "Standard header",
 		"source": "trainstactfunctions.lgc",
 		"external": false
@@ -241,8 +247,11 @@
 		"params": [
 			{
 				"name": "train",
-				"type": "unknown",
-				"optional": false
+				"type": "int",
+				"optional": false,
+				"acceptsArray": true,
+				"isArray": false,
+				"isPointer": true
 			},
 			{
 				"name": "traintype",
@@ -250,8 +259,8 @@
 				"optional": false
 			}
 		],
-		"signature": "arr_gettype(unknown train, int traintype)",
-		"description": "Expands a train formation type code into its unit-NVID composition array.",
+		"signature": "arr_gettype(int *train, int traintype)",
+		"description": "Expands a train-formation type code into its unit-NVID composition array and writes it into the supplied array.",
 		"category": "Standard header",
 		"source": "trainstactfunctions.lgc",
 		"external": false
@@ -452,12 +461,15 @@
 			},
 			{
 				"name": "train",
-				"type": "unknown",
-				"optional": false
+				"type": "int",
+				"optional": false,
+				"acceptsArray": true,
+				"isArray": false,
+				"isPointer": true
 			}
 		],
-		"signature": "BuildTrain(int depo, unknown train)",
-		"description": "Builds a train at a depot from the selected train-formation definition.",
+		"signature": "BuildTrain(int depo, int *train)",
+		"description": "Builds a train at a depot from the supplied integer train-formation array.",
 		"category": "Standard header",
 		"source": "ai_functions.lgc",
 		"external": false
@@ -665,7 +677,7 @@
 			}
 		],
 		"signature": "Cos(int angle)",
-		"description": "Returns the scaled cosine of an angle (angle range 0–256).",
+		"description": "Returns the cosine of an angle, scaled by 1024, producing values in the range -1024 to 1024. The input angle must be in the range 0 to 256.",
 		"category": "Engine API",
 		"source": "export.lgc",
 		"id": 166,
@@ -6998,7 +7010,7 @@
 			}
 		],
 		"signature": "Sin(int angle)",
-		"description": "Returns the scaled sine of an angle (angle range 0–256).",
+		"description": "Returns the sine of an angle, scaled by 1024, producing values in the range -1024 to 1024. The input angle must be in the range 0 to 256.",
 		"category": "Engine API",
 		"source": "export.lgc",
 		"id": 165,
@@ -7084,8 +7096,11 @@
 		"params": [
 			{
 				"name": "train",
-				"type": "unknown",
-				"optional": false
+				"type": "int",
+				"optional": false,
+				"acceptsArray": true,
+				"isArray": false,
+				"isPointer": true
 			},
 			{
 				"name": "x",
@@ -7103,8 +7118,8 @@
 				"optional": false
 			}
 		],
-		"signature": "StartCreateTrain(unknown train, int x, int y, int army)",
-		"description": "Creates a train from an integer NVID array at the given position and assigns it to the selected army.",
+		"signature": "StartCreateTrain(int *train, int x, int y, int army)",
+		"description": "Creates a train from an integer NVID array passed as the first argument, at the given position, and assigns it to the selected army.",
 		"category": "Standard header",
 		"source": "trainstactfunctions.lgc",
 		"external": false
@@ -7573,12 +7588,15 @@
 		"params": [
 			{
 				"name": "arr",
-				"type": "unknown",
-				"optional": false
+				"type": "int",
+				"optional": false,
+				"acceptsArray": true,
+				"isArray": false,
+				"isPointer": true
 			}
 		],
-		"signature": "UniqueNum(unknown arr)",
-		"description": "Scans a zero-terminated NVID array and writes each distinct unit NVID (the standard implementation scans values 5 through 97) to `UniqueNum_arr`; the matching occurrence count is written to `UniqueNum_arr_count`. Both output arrays have 30 slots.",
+		"signature": "UniqueNum(int *arr)",
+		"description": "Scans a zero-terminated NVID array passed as an argument and writes each distinct unit NVID (the standard implementation scans values 5 through 97) to `UniqueNum_arr`; the matching occurrence count is written to `UniqueNum_arr_count`. Both output arrays have 30 slots.",
 		"category": "Standard header",
 		"source": "trainstactfunctions.lgc",
 		"external": false

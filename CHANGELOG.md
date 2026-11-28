@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.2.0 — workspace constant source visibility fix
+
+- Preserve the real workspace-relative source path on every parsed `#define` entry.
+- Resolve workspace constants only when their source is part of the standard header or included by the current script.
+- Keep completion, hover, highlighting and unknown-identifier diagnostics aligned with the same source-visibility rule.
+- Tighten the game-script regression harness so unrelated workspace macros cannot mask missing include visibility.
+- Add regression coverage for `ARR_LENGTH` and `ATT_MEDIUM_DESANT` from `TrainsTactDeclares.lgc`, including the negative case without the include.
+
+
+## 0.2.0 - Syntax diagnostics, range formatting and symbol tooling
+
+- Require exactly three clauses in every `for` header and report extra separators or comma-separated clauses.
+- Reject incomplete `#define` directives, array-like macro replacements, array declarations without a size or initializer, array initializers missing `=`, and empty assignment expressions.
+- Diagnose empty `if`, `while` and `switch` conditions, unsupported explicit function return types, missing parameter types and unsupported `[]` function-parameter declarators.
+- Allow whole-array arguments only for typed pointer parameters (`int *values`) in both user-defined and standard functions; reject array-to-scalar and known scalar-to-pointer argument mismatches.
+- Add document-range formatting using the active whole-document formatter settings.
+- Extend F2 rename to user-defined `#define` constants and functions while reserving standard API symbols.
+- Rank completion items by visibility: local variables and parameters, current-script declarations, included-script declarations, standard globals and engine constants.
+- Add configurable foreground colors for `int` and `string` variables and parameters.
+- Expand the game-script test to resolve transitive includes with Windows-style case-insensitive paths and isolate target level folders from map-library folders.
+
 ## 0.1.7 - Syntax validation, catalogue documentation and maintenance
 
 - Diagnose commas used instead of semicolons between top-level `for` header clauses.

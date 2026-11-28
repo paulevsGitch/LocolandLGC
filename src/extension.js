@@ -9,7 +9,8 @@ const CONSTANT_CATALOG = require("../data/constants.json");
 const { parseDocument } = require("./document-model");
 /** @type {typeof import("./analyzer")} */
 const {
-	analyzeDocument, expressionType, inferFunctionReturnTypes, isCompileTimeConstant
+	analyzeDocument, expressionType, inferFunctionReturnTypes, isCompileTimeConstant,
+	isConstantVisible, parseIncludeDirectives
 } = require("./analyzer");
 /** @type {typeof import("./document-cache")} */
 const { DocumentCacheStore } = require("./document-cache");
@@ -32,6 +33,10 @@ const { formatLgcText } = require("./formatter");
 const { findVariableAt, variableReferenceTokens, renameVariableEdits, codeActionsForDiagnostics } = require("./refactor");
 /** @type {typeof import("./define-highlighting")} */
 const { collectDefinedNames, findDefinedIdentifierRanges } = require("./define-highlighting");
+/** @type {typeof import("./variable-highlighting")} */
+const { findTypedVariableRanges } = require("./variable-highlighting");
+/** @type {Array<import("./models").GlobalVariableCatalogueEntry>} */
+const GLOBAL_VARIABLE_CATALOG = require("../data/global-variables.json");
 /**
  * Runtime resources owned by the activated VS Code extension.
  * @typedef {object} ExtensionState
@@ -40,6 +45,8 @@ const { collectDefinedNames, findDefinedIdentifierRanges } = require("./define-h
  * @property {import("vscode").DiagnosticCollection} diagnosticCollection Published diagnostics.
  * @property {Map<string, ReturnType<typeof setTimeout>>} diagnosticTimers Pending diagnostic refresh timers.
  * @property {import("vscode").TextEditorDecorationType} defineDecoration Bold-blue constant decoration.
+ * @property {import("vscode").TextEditorDecorationType} intVariableDecoration Color decoration for int variables.
+ * @property {import("vscode").TextEditorDecorationType} stringVariableDecoration Color decoration for string variables.
  */
 /** @type {ExtensionState|undefined} */
 let activeState;
@@ -71,14 +78,33 @@ function updateDefineHighlights(state, editor) {
 	const document = editor.document;
 	if (document.languageId !== "lgc") {
 		editor.setDecorations(state.defineDecoration, []);
+		if (state.intVariableDecoration) editor.setDecorations(state.intVariableDecoration, []);
+		if (state.stringVariableDecoration) editor.setDecorations(state.stringVariableDecoration, []);
 		return;
 	}
 	const text = document.getText();
-	const names = collectDefinedNames(text, CONSTANT_CATALOG, state.workspaceIndex.workspaceConstants);
+	const cached = state.documentCache.get(document);
+	const includes = parseIncludeDirectives(text);
+	const visibleWorkspaceConstants = new Map();
+	const indexedConstants = state.workspaceIndex.workspaceConstantEntries || state.workspaceIndex.workspaceConstants;
+	for (const [name, indexedItems] of indexedConstants) {
+		const items = Array.isArray(indexedItems) ? indexedItems : [indexedItems];
+		for (const constant of items) {
+			if (isConstantVisible(constant, cached.parsedSource, includes, text.length)) visibleWorkspaceConstants.set(name, constant);
+		}
+	}
+	const names = collectDefinedNames(text, CONSTANT_CATALOG, visibleWorkspaceConstants);
 	const ranges = findDefinedIdentifierRanges(tokenize(text), names).map(range =>
 		new VSCODE.Range(document.positionAt(range.start), document.positionAt(range.end))
 	);
 	editor.setDecorations(state.defineDecoration, ranges);
+	const typedRanges = findTypedVariableRanges(
+		text, cached.parsedSource, tokenize(text), state.workspaceIndex.workspaceVariableEntries, GLOBAL_VARIABLE_CATALOG
+	);
+	const toRanges = values => values.map(item =>
+		new VSCODE.Range(document.positionAt(item.start), document.positionAt(item.end)));
+	if (state.intVariableDecoration) editor.setDecorations(state.intVariableDecoration, toRanges(typedRanges.int));
+	if (state.stringVariableDecoration) editor.setDecorations(state.stringVariableDecoration, toRanges(typedRanges.string));
 }
 
 /** Refreshes define highlighting in all currently visible text editors.
@@ -131,19 +157,30 @@ function activate(context) {
 	const workspaceIndex = new WorkspaceIndex(VSCODE, FUNCTION_CATALOG, CONSTANT_CATALOG, parseForWorkspace);
 	const documentCache = new DocumentCacheStore(parseForWorkspace, workspaceIndex, VSCODE);
 	const diagnosticCollection = VSCODE.languages.createDiagnosticCollection("lgc");
+	const colorConfig = VSCODE.workspace.getConfiguration("lgc.colors");
 	const defineDecoration = VSCODE.window.createTextEditorDecorationType({ fontWeight: "bold", color: "#569CD6" });
+	const intVariableDecoration = VSCODE.window.createTextEditorDecorationType({
+		color: colorConfig.get("intVariable", "#9CDCFE")
+	});
+	const stringVariableDecoration = VSCODE.window.createTextEditorDecorationType({
+		color: colorConfig.get("stringVariable", "#CE9178")
+	});
 	const diagnosticTimers = new Map();
-	activeState = { workspaceIndex, documentCache, diagnosticCollection, diagnosticTimers, defineDecoration };
-	context.subscriptions.push(diagnosticCollection, defineDecoration);
+	activeState = {
+		workspaceIndex, documentCache, diagnosticCollection, diagnosticTimers,
+		defineDecoration, intVariableDecoration, stringVariableDecoration
+	};
+	context.subscriptions.push(diagnosticCollection, defineDecoration, intVariableDecoration, stringVariableDecoration);
 	const selector = { language: "lgc", scheme: "file" };
 	context.subscriptions.push(
 		VSCODE.languages.registerDocumentFormattingEditProvider(selector, new FormattingProvider(VSCODE)),
+		VSCODE.languages.registerDocumentRangeFormattingEditProvider(selector, new FormattingProvider(VSCODE)),
 		VSCODE.languages.registerCompletionItemProvider(selector, new CompletionProvider(VSCODE, documentCache), ".", "#"),
 		VSCODE.languages.registerHoverProvider(selector, new HoverProvider(VSCODE, documentCache)),
 		VSCODE.languages.registerSignatureHelpProvider(selector, new SignatureHelpProvider(VSCODE, documentCache), "(", ","),
 		VSCODE.languages.registerDefinitionProvider(selector, new DefinitionProvider(VSCODE, workspaceIndex)),
 		VSCODE.languages.registerWorkspaceSymbolProvider(new WorkspaceSymbolProvider(VSCODE, workspaceIndex)),
-		VSCODE.languages.registerRenameProvider(selector, new RenameProvider(VSCODE, documentCache)),
+		VSCODE.languages.registerRenameProvider(selector, new RenameProvider(VSCODE, documentCache, FUNCTION_CATALOG, CONSTANT_CATALOG)),
 		VSCODE.languages.registerCodeActionsProvider(
 			selector,
 			new CodeActionProvider(VSCODE, parseForWorkspace),
@@ -188,6 +225,20 @@ function activate(context) {
 	}));
 	context.subscriptions.push(VSCODE.window.onDidChangeActiveTextEditor(editor => {
 		if (editor) updateDefineHighlights(activeState, editor);
+	}));
+	context.subscriptions.push(VSCODE.workspace.onDidChangeConfiguration(event => {
+		if (!event.affectsConfiguration("lgc.colors")) return;
+		const config = VSCODE.workspace.getConfiguration("lgc.colors");
+		activeState.intVariableDecoration.dispose();
+		activeState.stringVariableDecoration.dispose();
+		activeState.intVariableDecoration = VSCODE.window.createTextEditorDecorationType({
+			color: config.get("intVariable", "#9CDCFE")
+		});
+		activeState.stringVariableDecoration = VSCODE.window.createTextEditorDecorationType({
+			color: config.get("stringVariable", "#CE9178")
+		});
+		context.subscriptions.push(activeState.intVariableDecoration, activeState.stringVariableDecoration);
+		refreshVisibleDefineHighlights(activeState);
 	}));
 	const fileWatcher = VSCODE.workspace.createFileSystemWatcher("**/*.lgc");
 	context.subscriptions.push(
@@ -262,7 +313,9 @@ function makeFunctionMap(_document, parsed) {
  * @returns {Map<string, import("./models").LgcConstant>} Engine and workspace constant lookup.
  */
 function makeConstantMap(parsed) {
-	const workspaceConstants = activeState ? activeState.workspaceIndex.workspaceConstants : new Map();
+	const workspaceConstants = activeState
+		? (activeState.workspaceIndex.workspaceConstantEntries || activeState.workspaceIndex.workspaceConstants)
+		: new Map();
 	return createConstantMap(parsed, CONSTANT_CATALOG, workspaceConstants);
 }
 
@@ -322,6 +375,7 @@ module.exports = {
 		setWorkspaceFunctionEntriesForTests,
 		setWorkspaceVariableEntriesForTests,
 		updateDiagnostics: document => updateDiagnostics(activeState, document),
-		updateDefineHighlights: editor => updateDefineHighlights(activeState, editor)
+		updateDefineHighlights: editor => updateDefineHighlights(activeState, editor),
+		findTypedVariableRanges
 	}
 };

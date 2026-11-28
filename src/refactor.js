@@ -79,6 +79,108 @@ function renameVariableEdits(vscode, document, parsed, position, newName) {
 	return edit;
 }
 
+
+/**
+ * Finds a local #define declaration token for the selected name.
+ * @param {import("./models").ParsedSource} parsed Parsed document.
+ * @param {string} name Identifier spelling.
+ * @returns {import("./models").Token|null} Definition token, if it belongs to this document.
+ */
+function findDefineToken(parsed, name) {
+	const tokens = parsed.tokens || [];
+	for (let index = 0; index < tokens.length; index++) {
+		if (tokens[index].value === name && tokens[index - 1]?.value === "define") return tokens[index];
+	}
+	return null;
+}
+
+/**
+ * Returns whether a name is reserved by the built-in engine function or constant catalogue.
+ * @param {string} name Symbol spelling.
+ * @param {Array<object>} functionCatalog Engine function entries.
+ * @param {Array<object>} constantCatalog Engine constant entries.
+ * @returns {boolean} True for a standard API name that must not be renamed.
+ */
+function isReservedEngineName(name, functionCatalog = [], constantCatalog = []) {
+	return functionCatalog.some(item => item.name === name) || constantCatalog.some(item => item.name === name);
+}
+
+/**
+ * Creates edits for a user-defined macro and all identifier references in the current file.
+ * Standard API constants cannot be renamed, and a new name cannot collide with any known symbol.
+ * @param {*} vscode VS Code API namespace.
+ * @param {import("./models").ParsedSource} parsed Parsed document.
+ * @param {*} document Current document.
+ * @param {*} position Cursor position.
+ * @param {string} newName Requested identifier.
+ * @param {Array<object>} [functionCatalog=[]] Engine functions.
+ * @param {Array<object>} [constantCatalog=[]] Engine constants.
+ * @returns {*} Workspace edit for the macro definition and references.
+ */
+function renameDefineEdits(vscode, parsed, document, position, newName, functionCatalog = [], constantCatalog = []) {
+	validateRenameName(newName);
+	const range = document.getWordRangeAtPosition(position, /[A-Za-z_]\w*/);
+	if (!range) throw new Error("Place the cursor on a user-defined #define constant to rename it.");
+	const name = document.getText(range);
+	const definition = findDefineToken(parsed, name);
+	if (!definition || !parsed.constants?.has(name)) throw new Error("Only #define constants declared in the current file can be renamed.");
+	if (isReservedEngineName(name, functionCatalog, constantCatalog)) throw new Error("Standard engine constants cannot be renamed.");
+	if (newName !== name && (parsed.constants.has(newName) || parsed.variables.has(newName) ||
+		isReservedEngineName(newName, functionCatalog, constantCatalog))) {
+		throw new Error(`The name '${newName}' is already in use.`);
+	}
+	const edit = new vscode.WorkspaceEdit();
+	for (const token of parsed.tokens) {
+		if (token.type === "identifier" && token.value === name) {
+			edit.replace(document.uri, new vscode.Range(document.positionAt(token.start), document.positionAt(token.end)), newName);
+		}
+	}
+	return edit;
+}
+
+/**
+ * Creates edits for a user-defined function and its declaration/call sites in the current file.
+ * Engine API names and prototypes are deliberately excluded.
+ * @param {*} vscode VS Code API namespace.
+ * @param {import("./models").ParsedSource} parsed Parsed document.
+ * @param {*} document Current document.
+ * @param {*} position Cursor position.
+ * @param {string} newName Requested identifier.
+ * @param {Array<object>} [functionCatalog=[]] Engine functions.
+ * @param {Array<object>} [constantCatalog=[]] Engine constants.
+ * @returns {*} Workspace edit for the function and local call sites.
+ */
+function renameFunctionEdits(vscode, parsed, document, position, newName, functionCatalog = [], constantCatalog = []) {
+	validateRenameName(newName);
+	const range = document.getWordRangeAtPosition(position, /[A-Za-z_]\w*/);
+	if (!range) throw new Error("Place the cursor on a user-defined function to rename it.");
+	const name = document.getText(range);
+	const definitions = (parsed.functions || []).filter(fn => fn.name === name && !fn.external && fn.bodyOpenOffset !== null);
+	if (!definitions.length || isReservedEngineName(name, functionCatalog, constantCatalog)) {
+		throw new Error("Only user-defined functions in the current file can be renamed. Standard engine functions cannot be renamed.");
+	}
+	if (newName !== name && ((parsed.functions || []).some(fn => fn.name === newName) ||
+		parsed.constants?.has(newName) || parsed.variables?.has(newName) ||
+		isReservedEngineName(newName, functionCatalog, constantCatalog))) {
+		throw new Error(`The name '${newName}' is already in use.`);
+	}
+	const declarationOffsets = new Set(definitions.map(fn => fn.offset));
+	const edit = new vscode.WorkspaceEdit();
+	for (const token of parsed.tokens || []) {
+		if (token.type !== "identifier" || token.value !== name) continue;
+		if (!declarationOffsets.has(token.start) && parsed.tokens[parsed.tokens.indexOf(token) + 1]?.value !== "(") continue;
+		edit.replace(document.uri, new vscode.Range(document.positionAt(token.start), document.positionAt(token.end)), newName);
+	}
+	return edit;
+}
+
+/** @param {string} newName Requested identifier. @returns {void} */
+function validateRenameName(newName) {
+	if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(newName) || KEYWORDS.includes(newName)) {
+		throw new Error("The new name must be a valid LGC identifier and must not be a keyword.");
+	}
+}
+
 /**
  * Offers a Quick Fix that splits a safe local initializer into declaration and assignment.
  * Only one simple, non-static, non-array declarator is edited; multi-declarator statements,
@@ -132,4 +234,14 @@ function codeActionsForDiagnostics(vscode, document, context, parseDocument) {
 	return actions;
 }
 
-module.exports = { findVariableAt, variableReferenceTokens, renameVariableEdits, codeActionsForDiagnostics };
+module.exports = {
+	findVariableAt,
+	variableReferenceTokens,
+	renameVariableEdits,
+	findDefineToken,
+	isReservedEngineName,
+	renameDefineEdits,
+	renameFunctionEdits,
+	validateRenameName,
+	codeActionsForDiagnostics
+};

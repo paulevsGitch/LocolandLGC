@@ -231,7 +231,7 @@ function findForLoopSeparatorErrors(tokens, sourceText = "") {
 		if (tokens[i].value !== "for" || ignoredLines.has(tokens[i].line) || tokens[i + 1]?.value !== "(") continue;
 		let paren = 1, bracket = 0, brace = 0;
 		const commas = [];
-		let semicolons = 0;
+		const semicolons = [];
 		for (let j = i + 2; j < tokens.length && paren > 0; j++) {
 			const value = tokens[j].value;
 			if (value === "(") paren++;
@@ -242,12 +242,14 @@ function findForLoopSeparatorErrors(tokens, sourceText = "") {
 			else if (value === "}") brace = Math.max(0, brace - 1);
 			else if (paren === 1 && bracket === 0 && brace === 0) {
 				if (value === ",") commas.push(tokens[j]);
-				else if (value === ";") semicolons++;
+				else if (value === ";") semicolons.push(tokens[j]);
 			}
 		}
-		// A normal LGC for header has two top-level semicolons. A comma at
-		// this level is almost always a mistaken separator in this language.
-		if (commas.length && semicolons < 2) invalid.push(...commas);
+		// A valid LGC loop has exactly three clauses separated by two semicolons.
+		// Top-level commas are invalid separators; a third semicolon is an extra clause.
+		if (commas.length && semicolons.length < 2) invalid.push(...commas);
+		if (semicolons.length > 2) invalid.push(...semicolons.slice(2));
+		if (semicolons.length < 2 && commas.length === 0) invalid.push(tokens[i]);
 	}
 	return invalid;
 }
@@ -271,6 +273,47 @@ function findRepeatedAssignmentTokens(tokens, sourceText = "") {
 			invalid.push(next);
 			i++;
 		}
+	}
+	return invalid;
+}
+
+/**
+ * Finds assignment operators that are immediately followed by a statement boundary.
+ * `value = ;` and equivalent empty right-hand sides are not valid assignments.
+ * @param {import("./models").Token[]} tokens Semantic token stream.
+ * @param {string} sourceText Complete source text, used to skip preprocessor directives.
+ * @returns {import("./models").Token[]} Empty assignment operators.
+ */
+function findEmptyAssignmentTokens(tokens, sourceText = "") {
+	const ignoredLines = sourceText ? preprocessorLines(tokens, sourceText) : new Set();
+	const invalid = [];
+	const boundaries = new Set([";", ",", ")", "}"]);
+	for (let i = 0; i < tokens.length - 1; i++) {
+		const token = tokens[i];
+		if (token.value !== "=" || ignoredLines.has(token.line)) continue;
+		const previous = tokens[i - 1]?.value;
+		if (["=", "!", "<", ">"].includes(previous)) continue;
+		const next = tokens[i + 1];
+		if (next && !ignoredLines.has(next.line) && boundaries.has(next.value)) invalid.push(token);
+	}
+	return invalid;
+}
+
+/**
+ * Finds empty conditions in control-flow statements. Empty `for (;;)` headers remain valid
+ * because the loop syntax has explicit clause separators; `if ()`, `while ()` and `switch ()`
+ * are always invalid.
+ * @param {import("./models").Token[]} tokens Semantic token stream.
+ * @param {string} sourceText Complete source text, used to skip preprocessor directives.
+ * @returns {import("./models").Token[]} Control keywords with empty conditions.
+ */
+function findEmptyControlConditionTokens(tokens, sourceText = "") {
+	const ignoredLines = sourceText ? preprocessorLines(tokens, sourceText) : new Set();
+	const invalid = [];
+	for (let i = 0; i < tokens.length - 2; i++) {
+		const token = tokens[i];
+		if (!new Set(["if", "while", "switch"]).has(token.value) || ignoredLines.has(token.line)) continue;
+		if (tokens[i + 1]?.value === "(" && tokens[i + 2]?.value === ")") invalid.push(token);
 	}
 	return invalid;
 }
@@ -372,6 +415,8 @@ module.exports = {
 	findMissingSemicolonTokens,
 	findForLoopSeparatorErrors,
 	findRepeatedAssignmentTokens,
+	findEmptyAssignmentTokens,
+	findEmptyControlConditionTokens,
 	findDuplicateDeclarationTokens,
 	preprocessorBranchPath,
 	mutuallyExclusiveBranches
