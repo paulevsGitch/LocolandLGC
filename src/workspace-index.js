@@ -93,11 +93,26 @@ function isSameStandardLibraryDeclaration(declaration, catalogEntry) {
 }
 
 /**
+ * Keeps prepared JSON documentation when a parsed declaration comes from the matching
+ * standard-library source. Source comments may use a legacy Cyrillic encoding and must not
+ * replace the curated English descriptions bundled with the extension.
+ *
+ * @param {import("./models").LgcFunction|import("./models").LgcConstant} declaration Parsed standard-library function or constant.
+ * @param {import("./models").FunctionCatalogueEntry|import("./models").ConstantCatalogueEntry} catalogEntry Matching bundled catalogue entry.
+ * @returns {boolean} Whether the catalogue already provides a usable description.
+ */
+function hasCatalogueDocumentation(declaration, catalogEntry) {
+	return Boolean(declaration && catalogEntry &&
+		isSameStandardLibraryDeclaration(declaration, catalogEntry) &&
+		typeof catalogEntry.description === "string" && catalogEntry.description.trim());
+}
+
+/**
  * Creates the merged function lookup map independently of the VS Code extension host.
  * Bundled API names remain reserved even when a catalogue record lacks optional source metadata.
- * Only declarations parsed from the matching real maps/script file may enrich their catalogue
- * entry. The separate declaration index retains every same-name function so collision analysis
- * is not hidden by this lookup precedence.
+ * Declarations parsed from the matching real maps/script file may enrich signatures and source
+ * metadata, while existing curated catalogue descriptions retain priority. The separate
+ * declaration index retains every same-name function so collision analysis is not hidden.
  * @param {import("./models").ParsedSource} parsed Current document parse.
  * @param {Array<object>} [functionCatalog=[]] Bundled function definitions.
  * @param {Map<string, import("./models").LgcFunction>} [workspaceFunctions] Workspace lookup map.
@@ -105,30 +120,46 @@ function isSameStandardLibraryDeclaration(declaration, catalogEntry) {
  */
 function createFunctionMap(parsed, functionCatalog = [], workspaceFunctions = new Map()) {
 	const result = new Map();
-	const catalogueNames = new Set();
 	const catalogueEntries = Array.isArray(functionCatalog)
 		? functionCatalog
 		: functionCatalog && typeof functionCatalog.values === "function"
 			? [...functionCatalog.values()]
 			: [];
+	const catalogueByName = new Map();
 	for (const item of catalogueEntries) {
 		const fn = item instanceof LgcFunction ? item : new LgcFunction(item);
 		result.set(fn.name, fn);
-		catalogueNames.add(fn.name);
+		catalogueByName.set(fn.name, fn);
 	}
 	for (const [name, item] of workspaceFunctions) {
-		const bundled = result.get(name);
-		if (!catalogueNames.has(name) || isSameStandardLibraryDeclaration(item, bundled)) result.set(name, item);
+		const bundled = catalogueByName.get(name);
+		if (!bundled) {
+			result.set(name, item);
+			continue;
+		}
+		if (isSameStandardLibraryDeclaration(item, bundled)) {
+			if (hasCatalogueDocumentation(item, bundled)) item.description = bundled.description;
+			result.set(name, item);
+		}
 	}
 	for (const item of parsed.functions) {
-		const bundled = result.get(item.name);
-		if (!catalogueNames.has(item.name) || isSameStandardLibraryDeclaration(item, bundled)) result.set(item.name, item);
+		const bundled = catalogueByName.get(item.name);
+		if (!bundled) {
+			result.set(item.name, item);
+			continue;
+		}
+		if (isSameStandardLibraryDeclaration(item, bundled)) {
+			if (hasCatalogueDocumentation(item, bundled)) item.description = bundled.description;
+			result.set(item.name, item);
+		}
 	}
 	return result;
 }
 
 /**
  * Creates the merged constant lookup map independently of the VS Code extension host.
+ * Parsed values and source metadata are retained, but a matching standard catalogue description
+ * takes priority over comments extracted from the original source file.
  * @param {import("./models").ParsedSource} parsed Current document parse.
  * @param {Array<object>} [constantCatalog=[]] Bundled engine constants.
  * @param {Map<string, import("./models").LgcConstant|import("./models").LgcConstant[]>} [workspaceConstants] Workspace definitions grouped by name.
@@ -136,9 +167,11 @@ function createFunctionMap(parsed, functionCatalog = [], workspaceFunctions = ne
  */
 function createConstantMap(parsed, constantCatalog = [], workspaceConstants = new Map()) {
 	const result = new Map();
+	const catalogueByName = new Map();
 	for (const item of constantCatalog) {
 		const constant = item instanceof LgcConstant ? item : new LgcConstant(item);
 		result.set(constant.name, constant);
+		catalogueByName.set(constant.name, constant);
 	}
 	const includes = parseIncludeDirectives(parsed.text || "");
 	for (const [name, indexedItems] of workspaceConstants) {
@@ -148,9 +181,17 @@ function createConstantMap(parsed, constantCatalog = [], workspaceConstants = ne
 			if (item && (isAlwaysAvailableSource(item.source) ||
 				isFunctionSourceIncluded(item.source, includes, Number.MAX_SAFE_INTEGER))) visible = item;
 		}
-		if (visible) result.set(name, visible);
+		if (visible) {
+			const bundled = catalogueByName.get(name);
+			if (hasCatalogueDocumentation(visible, bundled)) visible.description = bundled.description;
+			result.set(name, visible);
+		}
 	}
-	for (const [name, item] of parsed.constants) result.set(name, item);
+	for (const [name, item] of parsed.constants) {
+		const bundled = catalogueByName.get(name);
+		if (hasCatalogueDocumentation(item, bundled)) item.description = bundled.description;
+		result.set(name, item);
+	}
 	return result;
 }
 

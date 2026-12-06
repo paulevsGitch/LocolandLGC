@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.2 — Standard API documentation precedence
+
+- Preserve the prepared English descriptions from `data/functions.json` and `data/constants.json` when the matching standard-library function or constant is parsed from `maps/script`.
+- Keep source-derived signatures, parameter metadata and constant values while preventing legacy source comments from replacing curated JSON documentation.
+- Continue extracting adjacent comments for user-defined functions and constants.
+- Add regression tests for standard documentation precedence and user-defined comment extraction.
+
 ## 0.2.1 — Language diagnostics, symbol descriptions and unused-symbol highlighting
 
 - Reject ternary conditional operators because they are not supported by LGC.
