@@ -10,6 +10,147 @@ const {
 	LgcConstant, ParsedSource, FunctionDeclarationResult, ParameterRange
 } = require("./models");
 /**
+ * Finds comment ranges in a source interval while ignoring comment markers inside literals.
+ *
+ * @param {string} text Complete source text.
+ * @param {number} start Inclusive interval start.
+ * @param {number} end Exclusive interval end.
+ * @returns {Array<{start:number,end:number,text:string}>} Comment ranges in source order.
+ */
+function findCommentRanges(text, start, end) {
+	/** @type {Array<{start:number,end:number,text:string}>} */
+	const comments = [];
+	/** @type {string|null} */
+	let quote = null;
+	for (let index = start; index < end; index++) {
+		/** @type {string} */
+		const character = text[index];
+		if (quote) {
+			if (character === "\\") index++;
+			else if (character === quote) quote = null;
+			continue;
+		}
+		if (character === "\"" || character === "'") {
+			quote = character;
+			continue;
+		}
+		if (character !== "/" || index + 1 >= end) continue;
+		if (text[index + 1] === "/") {
+			/** @type {number} */
+			let commentEnd = index + 2;
+			while (commentEnd < end && text[commentEnd] !== "\n") commentEnd++;
+			comments.push({ start: index, end: commentEnd, text: text.slice(index, commentEnd) });
+			index = commentEnd - 1;
+		}
+		if (text[index + 1] === "*") {
+			/** @type {number} */
+			const close = text.indexOf("*/", index + 2);
+			/** @type {number} */
+			const commentEnd = close < 0 || close + 2 > end ? end : close + 2;
+			comments.push({ start: index, end: commentEnd, text: text.slice(index, commentEnd) });
+			index = commentEnd - 1;
+		}
+	}
+	return comments;
+}
+
+/**
+ * Removes comment delimiters and common JSDoc decoration from one comment.
+ *
+ * @param {string} comment Raw line or block comment.
+ * @returns {string} Human-readable comment text without delimiters.
+ */
+function cleanCommentText(comment) {
+	if (comment.startsWith("//")) return comment.slice(2).trim();
+	/** @type {string} */
+	const body = comment.replace(/^\s*\/\*+/, "").replace(/\*\/\s*$/, "");
+	return body.split(/\r?\n/)
+		.map(line => line.replace(/^\s*\* ?/, "").trim())
+		.filter(Boolean)
+		.join("\n");
+}
+
+/**
+ * Reads a contiguous comment-only block immediately preceding a declaration line.
+ * A blank line or a non-comment source line terminates the block.
+ *
+ * @param {string} text Complete source text.
+ * @param {number} lineStart Start offset of the declaration's physical line.
+ * @returns {string} Cleaned description from the preceding comment block.
+ */
+function extractLeadingCommentBlock(text, lineStart) {
+	/** @type {string[]} */
+	const precedingLines = text.slice(0, lineStart).split(/\r?\n/);
+	if (precedingLines[precedingLines.length - 1] === "") precedingLines.pop();
+	/** @type {string[]} */
+	const collected = [];
+	/** @type {boolean} */
+	let insideBlock = false;
+	for (let index = precedingLines.length - 1; index >= 0; index--) {
+		/** @type {string} */
+		const line = precedingLines[index];
+		/** @type {string} */
+		const trimmed = line.trim();
+		if (insideBlock) {
+			collected.unshift(line);
+			if (trimmed.includes("/*")) insideBlock = false;
+			continue;
+		}
+		if (!trimmed) break;
+		if (trimmed.startsWith("//")) {
+			collected.unshift(line);
+			continue;
+		}
+		if (trimmed.endsWith("*/")) {
+			/** @type {number} */
+			const opening = trimmed.lastIndexOf("/*");
+			if (opening >= 0 && trimmed.slice(0, opening).trim()) break;
+			collected.unshift(line);
+			insideBlock = opening < 0;
+			continue;
+		}
+		if (trimmed.startsWith("/*") || trimmed.startsWith("*")) {
+			collected.unshift(line);
+			insideBlock = true;
+			continue;
+		}
+		break;
+	}
+	/** @type {string} */
+	const collectedText = collected.join("\n");
+	/** @type {Array<{start:number,end:number,text:string}>} */
+	const ranges = findCommentRanges(collectedText, 0, collectedText.length);
+	return ranges.map(item => cleanCommentText(item.text)).filter(Boolean).join("\n");
+}
+
+/**
+ * Builds a declaration description from its adjacent leading, same-line and trailing comments.
+ *
+ * @param {string} text Complete source text.
+ * @param {number} declarationOffset Source offset of the declared symbol.
+ * @param {number} [declarationEndOffset=declarationOffset] End of the declaration.
+ * @param {number} [inlineScanStartOffset=declarationEndOffset] Start of the same-line trailing-comment scan.
+ * @returns {string} Combined declaration description, or an empty string.
+ */
+function extractSymbolDescription(text, declarationOffset, declarationEndOffset = declarationOffset, inlineScanStartOffset = declarationEndOffset) {
+	/** @type {number} */
+	const lineStart = text.lastIndexOf("\n", declarationOffset - 1) + 1;
+	/** @type {number} */
+	const lineEndIndex = text.indexOf("\n", declarationOffset);
+	/** @type {number} */
+	const lineEnd = lineEndIndex < 0 ? text.length : lineEndIndex;
+	/** @type {string[]} */
+	const descriptionParts = [extractLeadingCommentBlock(text, lineStart)];
+	/** @type {Array<{start:number,end:number,text:string}>} */
+	const sameLinePrefix = findCommentRanges(text, lineStart, declarationOffset);
+	/** @type {Array<{start:number,end:number,text:string}>} */
+	const sameLineSuffix = findCommentRanges(text, inlineScanStartOffset, lineEnd);
+	descriptionParts.push(...sameLinePrefix.map(item => cleanCommentText(item.text)));
+	descriptionParts.push(...sameLineSuffix.map(item => cleanCommentText(item.text)));
+	return descriptionParts.filter(Boolean).join("\n");
+}
+
+/**
  * Splits a token range at commas that are not nested in calls, arrays or initializer lists.
  *
  * @param {import("./models").Token[]} tokens Complete token stream.
@@ -136,12 +277,16 @@ function parseFunctionDeclarations(tokens, text, uri, getRelativePath) {
 			? tokens.slice(0, i).reverse().find(item => item.start >= lineStart && item.value === returnMatch[1]) || null
 			: null;
 		const signature = `${nameToken.value}(${params.map(param => `${param.type}${param.isPointer ? " *" : param.isArray ? "[] " : " "}${param.name}${param.optional ? ` = ${param.default}` : ""}`).join(", ")})`;
+		const declarationEndToken = isFunctionBody && bodyClose >= 0 ? tokens[bodyClose] :
+			(isPrototype && after.value !== ";" ? tokens[close + 2] : after);
+		const description = extractSymbolDescription(text, nameToken.start,
+			declarationEndToken ? declarationEndToken.end : nameToken.end);
 		const item = new LgcFunction({
 			name: nameToken.value,
 			params,
 			signature,
 			returnType,
-			description: "Function declared in the current LGC workspace.",
+			description: description || "Function declared in the current LGC workspace.",
 			category: "Workspace function",
 			source: uri ? (getRelativePath ? getRelativePath(uri) : String(uri)) : "current document",
 			uri,
@@ -338,9 +483,16 @@ function parseVariableDeclarator(part, type, scope, visibleFrom, declarationOffs
 	const arrayOpenIndex = beforeInitializer.findIndex(item => item.value === "[");
 	const isArray = arrayOpenIndex >= 0;
 	let arraySizeSpecified = false;
+	let arraySize = null;
 	if (isArray) {
 		const arrayCloseIndex = beforeInitializer.findIndex((item, itemIndex) => itemIndex > arrayOpenIndex && item.value === "]");
 		arraySizeSpecified = arrayCloseIndex > arrayOpenIndex + 1;
+		const sizeTokens = arrayCloseIndex > arrayOpenIndex
+			? beforeInitializer.slice(arrayOpenIndex + 1, arrayCloseIndex) : [];
+		if (sizeTokens.length === 1 && sizeTokens[0].type === "number") {
+			const parsedSize = Number(sizeTokens[0].value);
+			if (Number.isSafeInteger(parsedSize) && parsedSize >= 0) arraySize = parsedSize;
+		}
 	}
 	return new VariableDeclaration({
 		name: nameToken.value,
@@ -355,6 +507,8 @@ function parseVariableDeclarator(part, type, scope, visibleFrom, declarationOffs
 		initializerEnd: initializerTokens.length ? initializerTokens[initializerTokens.length - 1].end : null,
 		isArray,
 		arraySizeSpecified,
+		arraySize,
+		description: declarationInfo.description || "",
 		hasBraceInitializer: isArray && initializerIndex < 0 && beforeInitializer.some(item => item.value === "{"),
 		declaratorCount: declarationInfo.declaratorCount || 1,
 		declarationSemicolonToken: declarationInfo.semicolonToken || null,
@@ -392,7 +546,7 @@ function parseVariables(tokens, text, functions, constants = new Map()) {
 			if (!token) continue;
 			addVariable(variables, param.name, new VariableDeclaration({
 				name: param.name, type: param.type || "unknown", token, scope: bodyScope,
-				visibleFrom: bodyScope.start, declarationOffset: fn.offset, isLocal: true,
+				visibleFrom: bodyScope.start, declarationOffset: fn.offset, isLocal: true, isParameter: true,
 				isArray: Boolean(param.isPointer || param.isArray)
 			}));
 		}
@@ -416,7 +570,9 @@ function parseVariables(tokens, text, functions, constants = new Map()) {
 			declaratorCount: parts.length,
 			semicolonToken: tokens[end] && tokens[end].value === ";" ? tokens[end] : null,
 			typeToken: tokens[i],
-			isStatic
+			isStatic,
+			description: extractSymbolDescription(text, tokens[i].start,
+				tokens[end] && tokens[end].value === ";" ? tokens[end].end : (tokens[end - 1] ? tokens[end - 1].end : tokens[i].end))
 		};
 		for (const part of parts) {
 			const declaration = parseVariableDeclarator(part, type, declarationScope, tokens[i].start, tokens[i].start, declarationInfo);
@@ -444,10 +600,18 @@ function parseDefines(text, source = "workspace") {
 	const pattern = /^\s*#\s*define\s+([A-Za-z_]\w*)(?:\(([^)]*)\))?\s*(.*)$/gm;
 	let match;
 	while ((match = pattern.exec(text)) !== null) {
-		const value = (match[3] || "").replace(/\/\/.*$/, "").trim();
+		const lineEndIndex = text.indexOf("\n", match.index);
+		const lineEnd = lineEndIndex < 0 ? text.length : lineEndIndex;
+		const replacementStart = match.index + match[0].lastIndexOf(match[3] || "");
+		const inlineComments = findCommentRanges(text, match.index, lineEnd);
+		const replacementEnd = inlineComments.length ? inlineComments[0].start : lineEnd;
+		const value = text.slice(replacementStart, replacementEnd).trim();
+		const nameOffset = match.index + match[0].indexOf(match[1]);
+		const description = extractSymbolDescription(text, nameOffset, nameOffset, match.index);
 		result.set(match[1], new LgcConstant({
-			name: match[1], value, params: match[2],
-			description: `Workspace preprocessor definition${value ? ` (value: ${value})` : ""}.`,
+			name: match[1], value, params: match[2], nameToken: { value: match[1], start: nameOffset, end: nameOffset + match[1].length },
+			definitionOffset: nameOffset,
+			description: description || `Workspace preprocessor definition${value ? ` (value: ${value})` : ""}.`,
 			source
 		}));
 	}
@@ -481,7 +645,7 @@ function parseSyntax(text, uri, getRelativePath) {
 	});
 }
 module.exports = {
-	splitTokenArguments, parseParameter, preprocessorGuardsAt, parseFunctionDeclarations,
+	extractSymbolDescription, splitTokenArguments, parseParameter, preprocessorGuardsAt, parseFunctionDeclarations,
 	buildLexicalScopes, innermostScopeAt, addVariable, resolveVariable,
 	isDeclarationTypePosition, declarationEnd, parseVariableDeclarator,
 	parseVariables, parseDefines, parseSyntax

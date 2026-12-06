@@ -34,7 +34,7 @@ const { findVariableAt, variableReferenceTokens, renameVariableEdits, codeAction
 /** @type {typeof import("./define-highlighting")} */
 const { collectDefinedNames, findDefinedIdentifierRanges } = require("./define-highlighting");
 /** @type {typeof import("./variable-highlighting")} */
-const { findTypedVariableRanges } = require("./variable-highlighting");
+const { findTypedVariableRanges, findUnusedSymbolRanges } = require("./variable-highlighting");
 /** @type {Array<import("./models").GlobalVariableCatalogueEntry>} */
 const GLOBAL_VARIABLE_CATALOG = require("../data/global-variables.json");
 /**
@@ -47,6 +47,7 @@ const GLOBAL_VARIABLE_CATALOG = require("../data/global-variables.json");
  * @property {import("vscode").TextEditorDecorationType} defineDecoration Bold-blue constant decoration.
  * @property {import("vscode").TextEditorDecorationType} intVariableDecoration Color decoration for int variables.
  * @property {import("vscode").TextEditorDecorationType} stringVariableDecoration Color decoration for string variables.
+ * @property {import("vscode").TextEditorDecorationType} unusedSymbolDecoration Pale decoration for unused variables and constants.
  */
 /** @type {ExtensionState|undefined} */
 let activeState;
@@ -80,6 +81,7 @@ function updateDefineHighlights(state, editor) {
 		editor.setDecorations(state.defineDecoration, []);
 		if (state.intVariableDecoration) editor.setDecorations(state.intVariableDecoration, []);
 		if (state.stringVariableDecoration) editor.setDecorations(state.stringVariableDecoration, []);
+		if (state.unusedSymbolDecoration) editor.setDecorations(state.unusedSymbolDecoration, []);
 		return;
 	}
 	const text = document.getText();
@@ -105,6 +107,12 @@ function updateDefineHighlights(state, editor) {
 		new VSCODE.Range(document.positionAt(item.start), document.positionAt(item.end)));
 	if (state.intVariableDecoration) editor.setDecorations(state.intVariableDecoration, toRanges(typedRanges.int));
 	if (state.stringVariableDecoration) editor.setDecorations(state.stringVariableDecoration, toRanges(typedRanges.string));
+	/** @type {{variables:Array<{start:number,end:number}>,constants:Array<{start:number,end:number}>}} */
+	const unusedRanges = findUnusedSymbolRanges(text, cached.parsedSource);
+	/** @type {import("vscode").Range[]} */
+	const unused = [...unusedRanges.variables, ...unusedRanges.constants].map(range =>
+		new VSCODE.Range(document.positionAt(range.start), document.positionAt(range.end)));
+	if (state.unusedSymbolDecoration) editor.setDecorations(state.unusedSymbolDecoration, unused);
 }
 
 /** Refreshes define highlighting in all currently visible text editors.
@@ -165,12 +173,17 @@ function activate(context) {
 	const stringVariableDecoration = VSCODE.window.createTextEditorDecorationType({
 		color: colorConfig.get("stringVariable", "#CE9178")
 	});
+	/** @type {import("vscode").TextEditorDecorationType} */
+	const unusedSymbolDecoration = VSCODE.window.createTextEditorDecorationType({
+		color: "#808080",
+		opacity: "0.65"
+	});
 	const diagnosticTimers = new Map();
 	activeState = {
 		workspaceIndex, documentCache, diagnosticCollection, diagnosticTimers,
-		defineDecoration, intVariableDecoration, stringVariableDecoration
+		defineDecoration, intVariableDecoration, stringVariableDecoration, unusedSymbolDecoration
 	};
-	context.subscriptions.push(diagnosticCollection, defineDecoration, intVariableDecoration, stringVariableDecoration);
+	context.subscriptions.push(diagnosticCollection, defineDecoration, intVariableDecoration, stringVariableDecoration, unusedSymbolDecoration);
 	const selector = { language: "lgc", scheme: "file" };
 	context.subscriptions.push(
 		VSCODE.languages.registerDocumentFormattingEditProvider(selector, new FormattingProvider(VSCODE)),

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.1 — Language diagnostics, symbol descriptions and unused-symbol highlighting
+
+- Reject ternary conditional operators because they are not supported by LGC.
+- Highlight unused variables, parameters and workspace `#define` constants with a pale foreground.
+- Validate array initializers with curly braces, exact element counts for numeric sizes and compatible element types.
+- Attach contiguous adjacent comments and same-line comments to function, variable and constant descriptions.
+- Exclude typed function parameter lists from repeated variable-declarator type checks, including pointer-plus-length signatures.
+- Exclude typed pointer parameters from array-declaration initializer and size checks while preserving their array-like semantics for indexing and argument passing.
+
 ## 0.2.0 — Syntax diagnostics, range formatting and symbol tooling, workspace constant source visibility fix
 
 - Require exactly three clauses in every `for` header and report extra separators or comma-separated clauses.

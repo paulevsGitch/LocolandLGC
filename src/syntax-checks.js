@@ -300,6 +300,20 @@ function findEmptyAssignmentTokens(tokens, sourceText = "") {
 }
 
 /**
+ * Finds ternary conditional operators, which are not part of the LGC language.
+ * Question marks inside strings, character literals and preprocessor directives are ignored.
+ *
+ * @param {import("./models").Token[]} tokens Semantic token stream.
+ * @param {string} sourceText Complete source text, used to skip preprocessor directives.
+ * @returns {import("./models").Token[]} Unsupported ternary operator tokens.
+ */
+function findUnsupportedTernaryTokens(tokens, sourceText = "") {
+	/** @type {Set<number>} */
+	const ignoredLines = sourceText ? preprocessorLines(tokens, sourceText) : new Set();
+	return (tokens || []).filter(token => token.value === "?" && !ignoredLines.has(token.line));
+}
+
+/**
  * Finds empty conditions in control-flow statements. Empty `for (;;)` headers remain valid
  * because the loop syntax has explicit clause separators; `if ()`, `while ()` and `switch ()`
  * are always invalid.
@@ -417,6 +431,7 @@ module.exports = {
 	findRepeatedAssignmentTokens,
 	findEmptyAssignmentTokens,
 	findEmptyControlConditionTokens,
+	findUnsupportedTernaryTokens,
 	findDuplicateDeclarationTokens,
 	preprocessorBranchPath,
 	mutuallyExclusiveBranches

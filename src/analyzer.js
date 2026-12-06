@@ -20,7 +20,7 @@ const GLOBAL_VARIABLES_BY_NAME = new Map(GLOBAL_VARIABLE_CATALOG.map(item => [it
 const {
 	CONTINUATION_TOKENS, preprocessorLines, findForLoopIntDeclarations, findMissingSemicolonTokens,
 	findForLoopSeparatorErrors, findRepeatedAssignmentTokens, findDuplicateDeclarationTokens,
-	findEmptyAssignmentTokens, findEmptyControlConditionTokens
+	findEmptyAssignmentTokens, findEmptyControlConditionTokens, findUnsupportedTernaryTokens
 } = require("./syntax-checks");
 
 /** @typedef {Map<string, import("./models").VariableDeclaration[]>} VariableMap */
@@ -428,14 +428,16 @@ function explainNonConstantInitializer(declaration, constants, variables, functi
  * not a repeated type per declarator (`int a, int b;`).
  * @param {import("./models").Token[]} tokens Semantic token stream.
  * @param {string} sourceText Source text used to ignore preprocessor directives.
+ * @param {import("./models").LgcFunction[]} [functions=[]] Function declarations used to exclude typed parameter lists.
  * @returns {Array<{typeToken: import("./models").Token, nameToken: import("./models").Token}>}
  */
-function findRepeatedDeclaratorTypes(tokens, sourceText = "") {
+function findRepeatedDeclaratorTypes(tokens, sourceText = "", functions = []) {
 	const ignoredLines = sourceText ? preprocessorLines(tokens, sourceText) : new Set();
 	const result = [];
 	const primitiveTypes = new Set(["int", "string", "char"]);
 	for (let i = 1; i < tokens.length - 1; i++) {
 		if (tokens[i - 1].value !== "," || !primitiveTypes.has(tokens[i].value) || ignoredLines.has(tokens[i].line)) continue;
+		if (functions.some(fn => tokens[i].start >= fn.paramStartOffset && tokens[i].start <= fn.paramEndOffset)) continue;
 		const nameToken = tokens[i + 1];
 		if (!nameToken || nameToken.type !== "identifier") continue;
 		let start = i - 2;
@@ -1015,6 +1017,11 @@ function analyzeDocument(VSCODE, document, parsed, functions, constants, workspa
 	const diagnostics = [];
 	const tokens = parsed.tokens;
 	const sourceText = document.getText();
+	for (const token of findUnsupportedTernaryTokens(tokens, sourceText)) {
+		diagnostics.push(diagnostic(VSCODE, document, token,
+			"The ternary conditional operator is not supported by LGC. Replace it with an if/else statement.",
+			VSCODE.DiagnosticSeverity.Error, "lgc.unsupportedTernaryOperator"));
+	}
 	const variables = createAnalysisVariableMap(parsed.variables, sourceText.length);
 	const analysisParsed = { ...parsed, variables };
 	const includes = parseIncludeDirectives(sourceText);
@@ -1103,13 +1110,50 @@ function analyzeDocument(VSCODE, document, parsed, functions, constants, workspa
 	if (config.get("checkArrayDeclarations", true)) {
 		for (const entries of (parsed.variables || new Map()).values()) {
 			for (const entry of entries) {
-				if (!entry.isArray || entry.arraySizeSpecified || entry.initializerEqualsToken) continue;
-				const code = entry.hasBraceInitializer ? "lgc.arrayInitializerMissingEquals" : "lgc.unsizedArrayWithoutInitializer";
-				const message = entry.hasBraceInitializer
-					? `Array '${entry.name}' uses a brace initializer without '='. Write '${entry.name}[] = { 0, 1 };'.`
-					: `Array '${entry.name}' must specify a size or an initializer. Use '${entry.name}[2];' or '${entry.name}[] = { 0, 1 };'.`;
-				diagnostics.push(diagnostic(VSCODE, document, entry.token, message,
-					VSCODE.DiagnosticSeverity.Error, code));
+				if (!entry.isArray || entry.isParameter) continue;
+				if (entry.hasBraceInitializer) {
+					diagnostics.push(diagnostic(VSCODE, document, entry.token,
+						`Array '${entry.name}' must use '=' before its brace initializer. Write '${entry.name}[] = { 0, 1 };'.`,
+						VSCODE.DiagnosticSeverity.Error, "lgc.arrayInitializerMissingEquals"));
+				}
+				if (!entry.arraySizeSpecified && !entry.initializerEqualsToken && !entry.hasBraceInitializer) {
+					diagnostics.push(diagnostic(VSCODE, document, entry.token,
+						`Array '${entry.name}' must specify a size or provide a brace initializer. Use '${entry.name}[2];' or '${entry.name}[] = { 0, 1 };'.`,
+						VSCODE.DiagnosticSeverity.Error, "lgc.unsizedArrayWithoutInitializer"));
+				}
+				if (!entry.initializerEqualsToken || !entry.initializerTokens.length) continue;
+				/** @type {import("./models").Token[]} */
+				const initializer = entry.initializerTokens;
+				if (initializer[0].value !== "{") {
+					diagnostics.push(diagnostic(VSCODE, document, initializer[0],
+						`Array '${entry.name}' must be initialized with curly braces, for example '${entry.name}[2] = { 0, 1 };'.`,
+						VSCODE.DiagnosticSeverity.Error, "lgc.arrayInitializerBraces"));
+					continue;
+				}
+				/** @type {number} */
+				const closingBrace = findMatching(initializer, 0, "{", "}");
+				if (closingBrace < 0) {
+					diagnostics.push(diagnostic(VSCODE, document, initializer[0],
+						`Array '${entry.name}' has an unclosed brace initializer. Add the matching '}'.`,
+						VSCODE.DiagnosticSeverity.Error, "lgc.arrayInitializerBraces"));
+					continue;
+				}
+				/** @type {import("./models").Token[][]} */
+				const elements = splitTokenArguments(initializer, 1, closingBrace);
+				if (entry.arraySize !== null && entry.arraySize !== undefined && elements.length !== entry.arraySize) {
+					diagnostics.push(diagnostic(VSCODE, document, entry.token,
+						`Array '${entry.name}' declares ${entry.arraySize} element(s), but its initializer contains ${elements.length}.`,
+						VSCODE.DiagnosticSeverity.Error, "lgc.arrayInitializerElementCount"));
+				}
+				for (const element of elements) {
+					/** @type {string} */
+					const actual = expressionType(element, variables, functions, visibleConstants,
+						element[0] ? element[0].start : entry.token.start);
+					if (actual === "unknown" || areTypesCompatible(entry.type, actual)) continue;
+					diagnostics.push(diagnostic(VSCODE, document, element[0],
+						`Array '${entry.name}' is declared as ${entry.type}, but this initializer element is ${actual}.`,
+						VSCODE.DiagnosticSeverity.Error, "lgc.arrayInitializerElementType"));
+				}
 			}
 		}
 	}
@@ -1130,6 +1174,12 @@ function analyzeDocument(VSCODE, document, parsed, functions, constants, workspa
 		for (const entries of variables.values()) {
 			for (const entry of entries) {
 				if (!entry.initializerEqualsToken || !entry.initializerTokens || !entry.initializerTokens.length) continue;
+				// File-scope declarations initialise script variables, not constants. LGC
+				// evaluates these values as part of the script, so they may reference runtime
+				// variables, engine constants supplied by the game, and other runtime values.
+				// The compile-time-constant restriction applies only to declarations inside
+				// function or nested block scopes.
+				if (!entry.isLocal) continue;
 				if (entry.token && forLoopVariableOffsets.has(entry.token.start)) continue;
 				if (isCompileTimeConstant(entry.initializerTokens, visibleConstants, new Set(), variables)) continue;
 				const reason = explainNonConstantInitializer(entry, visibleConstants, variables, functions);
@@ -1181,7 +1231,7 @@ function analyzeDocument(VSCODE, document, parsed, functions, constants, workspa
 		}
 	}
 	const excludedUnknownOffsets = new Set();
-	const repeatedTypeDeclarations = checkRepeatedTypes ? findRepeatedDeclaratorTypes(tokens, sourceText) : [];
+	const repeatedTypeDeclarations = checkRepeatedTypes ? findRepeatedDeclaratorTypes(tokens, sourceText, parsed.functions || []) : [];
 	for (const declaration of repeatedTypeDeclarations) {
 		excludedUnknownOffsets.add(declaration.typeToken.start);
 		excludedUnknownOffsets.add(declaration.nameToken.start);

@@ -249,7 +249,7 @@ class CompletionProvider {
 			const variable = resolveVariable(parsed.variables, name, offset);
 			if (!variable) continue;
 			const local = variable.isLocal || (variable.scope && variable.scope.depth > 0);
-			addVariable(name, variable.type, variable.isArray, local ? "0" : "1");
+			addVariable(name, variable.type, variable.isArray, local ? "0" : "1", variable.description || "");
 		}
 		for (const [name, constant] of parsed.constants || []) addConstant(constant, "1");
 
@@ -258,7 +258,7 @@ class CompletionProvider {
 			for (const [name, entries] of workspaceIndex.workspaceVariableEntries) {
 				const entry = entries.find(candidate => isAlwaysAvailableSource(candidate.source) ||
 					isFunctionSourceIncluded(candidate.source, includes, offset));
-				if (entry) addVariable(name, entry.type || "unknown", Boolean(entry.isArray), "2");
+				if (entry) addVariable(name, entry.type || "unknown", Boolean(entry.isArray), "2", entry.description || entry.declaration?.description || "");
 			}
 			const indexedConstants = workspaceIndex.workspaceConstantEntries || workspaceIndex.workspaceConstants;
 			for (const indexedItems of indexedConstants.values()) {
@@ -312,11 +312,20 @@ class HoverProvider {
 		const name = document.getText(range);
 		const cached = this.documentCache.get(document);
 		const variable = resolveVariable(cached.parsedSource.variables, name, document.offsetAt(position));
-		if (variable) return new vscode.Hover(new vscode.MarkdownString(`**\`${name}\`**\n\nType: \`${variable.type}\``), range);
+		if (variable) return new vscode.Hover(new vscode.MarkdownString(
+			`**\`${name}\`**\n\nType: \`${variable.type}\`${variable.description ? `\n\n${variable.description}` : ""}`), range);
 		const fn = cached.functionsMap.get().get(name);
 		if (fn) return new vscode.Hover(new vscode.MarkdownString(markdownForFunction(fn)), range);
-		const constant = cached.constantsMap.get().get(name);
 		const includes = parseIncludeDirectives(document.getText());
+		const workspaceEntries = this.documentCache.workspaceIndex.workspaceVariableEntries.get(name) || [];
+		const workspaceVariable = workspaceEntries.find(entry => isAlwaysAvailableSource(entry.source) ||
+			isFunctionSourceIncluded(entry.source, includes, document.offsetAt(position)));
+		if (workspaceVariable) {
+			const description = workspaceVariable.description || workspaceVariable.declaration?.description || "";
+			return new vscode.Hover(new vscode.MarkdownString(
+				`**\`${name}\`**\n\nType: \`${workspaceVariable.type || "unknown"}\`${description ? `\n\n${description}` : ""}`), range);
+		}
+		const constant = cached.constantsMap.get().get(name);
 		if (constant && isConstantVisible(constant, cached.parsedSource, includes, document.offsetAt(position))) {
 			return new vscode.Hover(new vscode.MarkdownString(
 				`**\`${name}\`**\n\n${constant.description || "LGC constant."}` +

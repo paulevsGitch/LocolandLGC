@@ -217,6 +217,7 @@ class Scope {
  * @property {Token|null} declarationTypeToken Type token used to recover declaration indentation.
  * @property {boolean} isLocal Whether the declaration belongs to a non-root block.
  * @property {boolean} isStatic Whether the declaration has the `static` qualifier.
+ * @property {boolean} isParameter Whether this declaration represents a function parameter.
  */
 class VariableDeclaration {
 	/**
@@ -233,18 +234,21 @@ class VariableDeclaration {
 	 * @param {number|null} [data.initializerEnd=null] Exclusive end of initializer tokens.
 	 * @param {boolean} [data.isArray=false] Whether this is an array declaration.
 	 * @param {boolean} [data.arraySizeSpecified=false] Whether an explicit array size is present.
+	 * @param {number|null} [data.arraySize=null] Numeric array size when statically known.
+	 * @param {string} [data.description=""] English description extracted from adjacent comments.
 	 * @param {boolean} [data.hasBraceInitializer=false] Whether a brace initializer omits the required equals sign.
 	 * @param {number} [data.declaratorCount=1] Number of declarators in the statement.
 	 * @param {Token|null} [data.declarationSemicolonToken=null] Declaration terminator.
 	 * @param {Token|null} [data.declarationTypeToken=null] Declared type token.
 	 * @param {boolean} [data.isLocal=false] Whether the variable is local to a block.
 	 * @param {boolean} [data.isStatic=false] Whether the declaration is static.
+	 * @param {boolean} [data.isParameter=false] Whether the declaration represents a function parameter.
 	 */
 	constructor({
 		name, type = "unknown", token, scope, visibleFrom, declarationOffset,
 		initializerTokens = [], initializerEqualsToken = null, initializerStart = null, initializerEnd = null,
-		isArray = false, arraySizeSpecified = false, hasBraceInitializer = false, declaratorCount = 1, declarationSemicolonToken = null,
-		declarationTypeToken = null, isLocal = false, isStatic = false
+		isArray = false, arraySizeSpecified = false, arraySize = null, description = "", hasBraceInitializer = false, declaratorCount = 1, declarationSemicolonToken = null,
+		declarationTypeToken = null, isLocal = false, isStatic = false, isParameter = false
 	} = {}) {
 		this.name = name;
 		this.type = type;
@@ -258,12 +262,15 @@ class VariableDeclaration {
 		this.initializerEnd = initializerEnd;
 		this.isArray = isArray;
 		this.arraySizeSpecified = arraySizeSpecified;
+		this.arraySize = arraySize;
+		this.description = description;
 		this.hasBraceInitializer = hasBraceInitializer;
 		this.declaratorCount = declaratorCount;
 		this.declarationSemicolonToken = declarationSemicolonToken;
 		this.declarationTypeToken = declarationTypeToken;
 		this.isLocal = isLocal;
 		this.isStatic = isStatic;
+		this.isParameter = Boolean(isParameter);
 	}
 }
 
@@ -274,6 +281,8 @@ class VariableDeclaration {
  * @property {string} [value] Replacement text when available.
  * @property {string|null} [params] Parameter list for function-like macros.
  * @property {string} [description] Human-readable completion and hover text.
+ * @property {{value:string,start:number,end:number}} [nameToken] Source token for a workspace definition name.
+ * @property {number} [definitionOffset] Source offset of the workspace definition name.
  * @property {string} [source] Catalogue or workspace source label.
  * @property {CatalogueConstantType} [type] Explicit replacement-value type when loaded from the bundled catalogue.
  */

@@ -277,6 +277,7 @@ class WorkspaceIndex {
 								name,
 								type: declaration.type,
 								isArray: declaration.isArray,
+								description: declaration.description || "",
 								source,
 								declaration
 							});

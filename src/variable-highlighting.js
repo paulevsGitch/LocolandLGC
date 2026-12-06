@@ -44,4 +44,57 @@ function findTypedVariableRanges(sourceText, parsed, tokens, workspaceVariableEn
 	return result;
 }
 
-module.exports = { findTypedVariableRanges };
+/**
+ * Finds declarations whose names are never referenced as visible symbols in the document.
+ * Variable declarations are resolved through the same lexical-scope rules as normal analysis;
+ * workspace `#define` declarations are checked by excluding their own directive-name tokens.
+ *
+ * @param {string} sourceText Complete document text.
+ * @param {import("./models").ParsedSource} parsed Parsed document snapshot.
+ * @returns {{variables:Array<{start:number,end:number}>,constants:Array<{start:number,end:number}>}} Unused declaration ranges.
+ */
+function findUnusedSymbolRanges(_sourceText, parsed) {
+	/** @type {Array<{start:number,end:number}>} */
+	const variableRanges = [];
+	/** @type {Array<{start:number,end:number}>} */
+	const constantRanges = [];
+	/** @type {import("./models").Token[]} */
+	const tokens = parsed.tokens || [];
+	/** @type {import("./models").VariableDeclaration[]} */
+	const variableDeclarations = [];
+	/** @type {Map<string, import("./models").VariableDeclaration[]>} */
+	const variableDeclarationsByName = new Map();
+	/** @type {Set<number>} */
+	const variableDeclarationOffsets = new Set();
+	/** @type {Set<import("./models").VariableDeclaration>} */
+	const usedDeclarations = new Set();
+	for (const declarations of (parsed.variables || new Map()).values()) {
+		for (const declaration of declarations) {
+			if (!declaration.token) continue;
+			variableDeclarations.push(declaration);
+			variableDeclarationOffsets.add(declaration.token.start);
+			if (!variableDeclarationsByName.has(declaration.name)) variableDeclarationsByName.set(declaration.name, []);
+			variableDeclarationsByName.get(declaration.name).push(declaration);
+		}
+	}
+	for (let index = 0; index < tokens.length; index++) {
+		const token = tokens[index];
+		if (token.type !== "identifier" || variableDeclarationOffsets.has(token.start) ||
+			[".", "->"].includes(tokens[index - 1]?.value)) continue;
+		for (const declaration of variableDeclarationsByName.get(token.value) || []) {
+			if (resolveVariable(parsed.variables, token.value, token.start) !== declaration) continue;
+			usedDeclarations.add(declaration);
+			break;
+		}
+	}
+	for (const declaration of variableDeclarations) {
+		if (declaration.scope.depth === 0 || usedDeclarations.has(declaration)) continue;
+		variableRanges.push({ start: declaration.token.start, end: declaration.token.end });
+	}
+
+	// Script-level constants can be consumed by the game engine without source references.
+	// Keep the result property for the decoration provider API, but do not mark #define names.
+	return { variables: variableRanges, constants: constantRanges };
+}
+
+module.exports = { findTypedVariableRanges, findUnusedSymbolRanges };

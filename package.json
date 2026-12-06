@@ -3,7 +3,7 @@
 	"displayName": "Locoland Logic Script",
 	"description": "Language support, IntelliSense and static checks for Locoland .lgc logic scripts.",
 	"icon": "icon.png",
-	"version": "0.2.0",
+	"version": "0.2.1",
 	"publisher": "community",
 	"license": "MIT",
 	"repository": "https://github.com/paulevsGitch/LocolandLGC/tree/main/src",

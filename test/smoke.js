@@ -221,6 +221,7 @@ const initializerSource = [
 	"    int constantValue = 2 + 3;",
 	"    int dynamicValue = runtimeValue - globalValue;",
 	"    int callValue = GetMoney(0);",
+	"    int copiedLocalRuntimeValue = GLOBAL_RUNTIME_VALUE;",
 	"}"
 ].join("\n");
 const initializerParsed = parseSource(initializerSource, uri);
@@ -229,7 +230,7 @@ const initializerDiagnostics = analyzeDocument(initializerDocument, initializerP
 	makeFunctionMap(initializerDocument, initializerParsed), makeConstantMap(initializerParsed));
 const initializerErrors = initializerDiagnostics.filter(item => item.code === "lgc.nonConstantInitializer");
 assert.strictEqual(initializerErrors.length, 3,
-	"runtime-variable and function-call initializers should be rejected, while literals, macros and arrays are accepted");
+	"runtime-dependent local initializers should be rejected, while file-scope variables, literals, macros and arrays are accepted");
 assert(initializerErrors.every(item => item.severity === vscodeMock.DiagnosticSeverity.Error),
 	"non-constant initializers must be marked as errors");
 assert(initializerErrors.some(item => item.message.includes("'runtimeValue' is a runtime variable") && item.message.includes("Fix:")),
@@ -239,14 +240,17 @@ assert(initializerErrors.some(item => item.message.includes("GLOBAL_RUNTIME_VALU
 assert(isCompileTimeConstant(parseSource("int x;", null).tokens.slice(0, 0), new Map()) === false,
 	"an empty expression cannot be treated as a compile-time constant");
 
-// Regression for the exact state-change pattern reported from a tutorial map.
+// File-scope variables are mutable script state and may be initialised from other variables.
 const stateChangeSource = [
 	"#define STATE_OBJECTIVE_NONE 0",
 	"#define STATE_OBJECTIVE_MONEY 1",
 	"int map_state_old = STATE_OBJECTIVE_NONE;",
 	"int map_state = STATE_OBJECTIVE_MONEY;",
+	"int map_state_copy = map_state;",
+	"int start_trains[] = { ATT_KAMIKAZE_UNIT, ATT_KAMIKAZE_UNIT, ATT_MEDIUM_MORTAIR, ATT_LIGHT_AIR, ATT_MEDIUM_MORTAIR, ATT_LIGHT_AIR, -1 };//",
 	"StateWasChanged() {",
-	"    int result = map_state - map_state_old;",
+	"    int result;",
+	"    result = map_state - map_state_old;",
 	"    map_state_old = map_state;",
 	"    return result != 0;",
 	"}"
@@ -255,12 +259,8 @@ const stateChangeParsed = parseSource(stateChangeSource, uri);
 const stateChangeDocument = makeDocumentForText(stateChangeSource);
 const stateChangeDiagnostics = analyzeDocument(stateChangeDocument, stateChangeParsed,
 	makeFunctionMap(stateChangeDocument, stateChangeParsed), makeConstantMap(stateChangeParsed));
-const stateInitializerError = stateChangeDiagnostics.find(item => item.code === "lgc.nonConstantInitializer");
-assert(stateInitializerError && stateInitializerError.message.includes("'map_state' is a runtime variable"),
-	"the reported map_state initializer must be diagnosed as a runtime expression");
-assert(stateInitializerError.message.includes("declare the variable without an initializer") &&
-	stateInitializerError.message.includes("assign this expression at runtime"),
-	"the initializer diagnostic must explain the reason and the recommended fix");
+assert(!stateChangeDiagnostics.some(item => item.code === "lgc.nonConstantInitializer"),
+	"file-scope scalar and array initializers may reference runtime variables or unresolved game constants");
 
 // The code action can safely split one local declaration into a declaration and a runtime assignment.
 const fixSource = "void Initialize() {\n    int value = GetMoney(0);\n    static int cached = GetMoney(0);\n}";

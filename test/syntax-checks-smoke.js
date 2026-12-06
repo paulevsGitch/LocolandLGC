@@ -11,6 +11,7 @@ const {
 const { tokenize } = require("../src/lexer");
 const { parseSyntax } = require("../src/parser");
 const { analyzeDocument } = require("../src/analyzer");
+const { findUnusedSymbolRanges } = require("../src/variable-highlighting");
 
 function tokenizeForTest(text) {
 	const tokens = [];
@@ -330,6 +331,33 @@ result = analyze(pointerParameterDeclaration);
 assert(!result.diagnostics.some(item => item.code === "lgc.arrayFunctionParameter"),
 	"typed pointer parameters must be accepted in custom function declarations");
 
+const shuffleArraySource = [
+	"ShuffleArray(int *array, int length) {",
+	"  int i1, i2, max, value;",
+	"  max = length - 1;",
+	"",
+	"  for(i1 = 0; i1 < length; i1++) {",
+	"    i2 = Random(max);",
+	"    value = array[i1];",
+	"    array[i1] = array[i2];",
+	"    array[i2] = value;",
+	"  }",
+	"}"
+].join("\n");
+result = analyze(shuffleArraySource, require("../data/functions.json"));
+assert(!result.diagnostics.some(item => [
+	"lgc.unsizedArrayWithoutInitializer",
+	"lgc.arrayInitializerMissingEquals",
+	"lgc.arrayInitializerBraces",
+	"lgc.arrayFunctionParameter",
+	"lgc.arrayFunctionArgument",
+	"lgc.pointerArgumentRequiresArray"
+].includes(item.code)),
+	"the ShuffleArray(int *array, int length) example must accept the pointer parameter and indexed element access");
+const shuffleArrayParameter = result.parsed.variables.get("array")[0];
+assert(shuffleArrayParameter.isArray && shuffleArrayParameter.isParameter,
+	"typed pointer parameters must remain array-like for indexing without being validated as array declarations");
+
 const typedFunctionSource = "int Hash21(int x, int y) { return x + y; }";
 result = analyze(typedFunctionSource);
 assert(result.diagnostics.some(item => item.code === "lgc.functionReturnTypeNotSupported"),
@@ -361,3 +389,103 @@ assert.strictEqual(result.diagnostics.filter(item => item.code === "lgc.emptyCon
 	"if() and while() require non-empty conditions");
 assert(!analyze("void Test() { for (;;) { Action(); } }").diagnostics.some(item => item.code === "lgc.emptyControlCondition"),
 	"the deliberately empty clauses in for(;;) remain valid");
+
+// Version 0.2.1 regressions: unsupported ternaries, brace-based arrays, comments and typed parameters.
+result = analyze("void Test() { int value; value = ready ? 1 : 0; }");
+assert(result.diagnostics.some(item => item.code === "lgc.unsupportedTernaryOperator" && item.severity === vscode.DiagnosticSeverity.Error),
+	"the unsupported ternary operator must always produce an error");
+
+const validArrayInitializers = [
+	"int plant_light_states[6] = { 0, 1315, 1316, 1317, 1318, 1319 };",
+	"int plant_light_states[] = { 0, 1315, 1316, 1317, 1318, 1319 };"
+].join("\n");
+result = analyze(validArrayInitializers);
+assert(!result.diagnostics.some(item => item.code && item.code.startsWith("lgc.arrayInitializer")),
+	"sized and unsized arrays with matching brace initializers must be accepted");
+
+result = analyze("int plant_light_states[6] = [ 0, 1315, 1316, 1317, 1318, 1319 ];");
+assert(result.diagnostics.some(item => item.code === "lgc.arrayInitializerBraces"),
+	"square brackets must not be accepted as an array initializer");
+result = analyze("int values[3] = { 1, 2 };");
+assert(result.diagnostics.some(item => item.code === "lgc.arrayInitializerElementCount"),
+	"a sized array initializer must contain exactly the declared number of elements");
+result = analyze("int values[2] = { 1, \"two\" };");
+assert(result.diagnostics.some(item => item.code === "lgc.arrayInitializerElementType"),
+	"numeric array initializers must reject string elements");
+result = analyze('string values[2] = { "one", 2 };');
+assert(result.diagnostics.some(item => item.code === "lgc.arrayInitializerElementType"),
+	"string array initializers must reject numeric elements");
+
+const multipleTypedParameters = "ShuffleArray(int *array, int length) {}";
+result = analyze(multipleTypedParameters);
+assert(!result.diagnostics.some(item => item.code === "lgc.repeatedDeclaratorType" || item.code === "lgc.arrayFunctionParameter"),
+	"a function may declare multiple explicitly typed parameters, including an array pointer and its length");
+
+const documentedSource = [
+	"/** Function documentation.",
+	" * The comments form one continuous block.",
+	" */",
+	"ShuffleArray(int *array, int length) {} // Function inline note.",
+	"// Variable documentation, first line.",
+	"// Variable documentation, second line.",
+	"int plant_light_states[2] = { 0, 1 }; // Variable inline note.",
+	"/* Constant documentation. */",
+	"#define LIGHT_MODE 2 // Constant inline note."
+].join("\n");
+const documented = parseSyntax(documentedSource);
+assert(documented.functions[0].description.includes("Function documentation.") &&
+	documented.functions[0].description.includes("Function inline note."),
+	"a function description must combine adjacent block and same-line comments");
+assert(documented.variables.get("plant_light_states")[0].description.includes("Variable documentation, second line.") &&
+	documented.variables.get("plant_light_states")[0].description.includes("Variable inline note."),
+	"a variable description must combine a continuous line-comment block and its inline comment");
+assert(documented.constants.get("LIGHT_MODE").description.includes("Constant documentation.") &&
+	documented.constants.get("LIGHT_MODE").description.includes("Constant inline note."),
+	"a constant description must include adjacent and same-line comments");
+assert.strictEqual(documented.constants.get("LIGHT_MODE").value, "2",
+	"inline comments must not be retained as part of a #define replacement value");
+
+const unusedSymbolSource = [
+	"#define UNUSED_CONST 1",
+	"#define USED_CONST 2",
+	"int unusedGlobal;",
+	"int usedGlobal;",
+	"void Test(int unusedParameter) {",
+	"\tint unusedLocal;",
+	"\tint usedLocal;",
+	"\tusedLocal = usedGlobal + USED_CONST;",
+	"}"
+].join("\n");
+const unusedSymbols = findUnusedSymbolRanges(unusedSymbolSource, parseSyntax(unusedSymbolSource));
+assert.deepStrictEqual(unusedSymbols.variables.map(range => unusedSymbolSource.slice(range.start, range.end)).sort(),
+	["unusedLocal", "unusedParameter"],
+	"unused local variables and parameters must be marked for pale highlighting while all file-scope variables remain normal");
+assert.deepStrictEqual(unusedSymbols.constants, [],
+	"script-level #define constants must remain normally highlighted because the game engine may consume them");
+
+const gameConfigurationSource = [
+	"#define ATTACK_MODE 3",
+	"int start_trains[] = { ATTACK_MODE, -1 };",
+	"void Configure() {",
+	"\tint unusedRuntimeValue;",
+	"}"
+].join("\n");
+const gameConfigurationSymbols = findUnusedSymbolRanges(gameConfigurationSource, parseSyntax(gameConfigurationSource));
+assert.deepStrictEqual(gameConfigurationSymbols.variables.map(range => gameConfigurationSource.slice(range.start, range.end)),
+	["unusedRuntimeValue"],
+	"global map variables and arrays must remain highlighted normally even when they are not read by script functions");
+assert.deepStrictEqual(gameConfigurationSymbols.constants, [],
+	"map configuration constants must remain highlighted normally when they are consumed by the engine");
+
+const detachedDescriptions = parseSyntax([
+	"// This comment is separated by a blank line.",
+	"",
+	"int detachedVariable;",
+	"// This comment is separated from the next declaration by code.",
+	"int interveningVariable;",
+	"int anotherVariable;"
+].join("\n"));
+assert.strictEqual(detachedDescriptions.variables.get("detachedVariable")[0].description, "",
+	"a blank line must terminate a declaration's leading comment block");
+assert.strictEqual(detachedDescriptions.variables.get("anotherVariable")[0].description, "",
+	"a non-comment declaration must terminate the preceding comment block");
