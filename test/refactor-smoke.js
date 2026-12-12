@@ -1,6 +1,9 @@
 "use strict";
 
 const assert = require("assert");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
 const { tokenize } = require("../src/lexer");
 const { parseSyntax, resolveVariable } = require("../src/parser");
 const {
@@ -10,6 +13,7 @@ const { formatLgcText } = require("../src/formatter");
 const { Lazy } = require("../src/lazy");
 const { WorkspaceIndex } = require("../src/workspace-index");
 const { parseDocument } = require("../src/document-model");
+const { collectFunctionAliases, findFunctionAliasRanges } = require("../src/define-highlighting");
 
 class MockPosition {
 	constructor(line, character) { this.line = line; this.character = character; }
@@ -108,7 +112,7 @@ async function verifyWorkspaceIndex() {
 	const fileA = { toString: () => "file:///a.lgc" };
 	const fileB = { toString: () => "file:///b.lgc" };
 	const files = new Map([
-		[fileA.toString(), Buffer.from("void SharedName() {}")],
+		[fileA.toString(), Buffer.from("#define SHARED_CONST 7\nint sharedGlobal;\nvoid SharedName() {}")],
 		[fileB.toString(), Buffer.from("void SharedName() {}")]
 	]);
 	const vscode = {
@@ -126,10 +130,93 @@ async function verifyWorkspaceIndex() {
 	assert.strictEqual(index.workspaceFunctionEntries.get("SharedName").length, 2,
 		"workspace indexing must preserve every same-name function declaration for collision analysis");
 	assert(index.workspaceFunctions.has("SharedName"), "workspace index must retain a lookup-friendly function map");
+	const indexedVariable = index.workspaceVariableEntries.get("sharedGlobal")[0];
+	assert.strictEqual(indexedVariable.uri, fileA,
+		"Indexed global variables must retain their source URI for Go To Definition");
+	assert.deepStrictEqual(indexedVariable.position, { line: 1, character: 4 },
+		"Indexed global variables must retain their declaration position");
+	const indexedConstant = index.workspaceConstantEntries.get("SHARED_CONST")[0];
+	assert.strictEqual(indexedConstant.uri, fileA,
+		"Indexed #define constants must retain their source URI for Go To Definition");
+	assert.deepStrictEqual(indexedConstant.position, { line: 0, character: 8 },
+		"Indexed #define constants must retain their declaration position");
 	index.dispose();
 }
 
-verifyWorkspaceIndex().then(() => {
+async function verifyInheritedFunctionAliases() {
+	const rootDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "locoland-lgc-include-test-"));
+	try {
+		const sourceFiles = {
+			"main.lgc": [
+				'#include "common.lgc"',
+				"#define ROOT_ALIAS TargetFunction",
+				'#include "parent.lgc"'
+			].join("\n"),
+			"common.lgc": "#define HEADER_ALIAS TargetFunction",
+			"parent.lgc": [
+				"#define PARENT_ALIAS ROOT_ALIAS",
+				'#include "child.lgc"',
+				"#define LATE_ALIAS TargetFunction"
+			].join("\n"),
+			"child.lgc": "void ChildCaller() { PARENT_ALIAS(); ROOT_ALIAS(); HEADER_ALIAS(); LATE_ALIAS(); }"
+		};
+		const uris = new Map();
+		for (const [fileName, text] of Object.entries(sourceFiles)) {
+			const fsPath = path.join(rootDirectory, fileName);
+			fs.writeFileSync(fsPath, text, "utf8");
+			uris.set(fileName, {
+				fsPath,
+				path: fsPath,
+				toString() { return `file://${fsPath.replace(/\\/g, "/")}`; }
+			});
+		}
+		const workspaceUri = { fsPath: rootDirectory, path: rootDirectory };
+		const vscode = {
+			workspace: {
+				textDocuments: [],
+				workspaceFolders: [{ uri: workspaceUri }],
+				getConfiguration() { return { get(_name, fallback) { return fallback; } }; },
+				async findFiles() { return [...uris.values()]; },
+				async asRelativePath(uri) { return path.relative(rootDirectory, uri.fsPath).replace(/\\/g, "/"); },
+				fs: { async readFile(uri) { return fs.promises.readFile(uri.fsPath); } }
+			},
+			Uri: { file(fsPath) {
+				return { fsPath, path: fsPath, toString() { return `file://${fsPath.replace(/\\/g, "/")}`; } };
+			} }
+		};
+		const index = new WorkspaceIndex(vscode, [], [], (text, uri, relative) =>
+			parseDocument(text, uri, relative, []));
+		await index.refresh();
+		const inheritedDefines = index.getInheritedDefines(uris.get("child.lgc"));
+		assert(inheritedDefines.has("ROOT_ALIAS"),
+			"a child script must inherit a macro defined in its parent before the parent includes it");
+		assert(inheritedDefines.has("PARENT_ALIAS"),
+			"a child script must inherit macros defined directly in its immediate parent before its include");
+		assert(inheritedDefines.has("HEADER_ALIAS"),
+			"a child script must inherit macros imported into its parent by earlier nested includes");
+		assert(!inheritedDefines.has("LATE_ALIAS"),
+			"a child script must not inherit macros defined in its parent after the include directive");
+
+		const childText = sourceFiles["child.lgc"];
+		const aliases = collectFunctionAliases(childText, new Map([ ["TargetFunction", {}] ]), inheritedDefines);
+		for (const name of ["ROOT_ALIAS", "PARENT_ALIAS", "HEADER_ALIAS"]) {
+			assert.strictEqual(aliases.get(name)?.target, "TargetFunction",
+				`the inherited alias '${name}' must resolve to its function in the child script`);
+		}
+		assert(!aliases.has("LATE_ALIAS"), "macros declared after a parent include must not be classified as visible function aliases");
+		const aliasRanges = findFunctionAliasRanges(tokenize(childText), aliases);
+		for (const name of ["ROOT_ALIAS", "PARENT_ALIAS", "HEADER_ALIAS"]) {
+			const callOffset = childText.indexOf(name);
+			assert(aliasRanges.some(range => range.start === callOffset),
+				`the inherited function alias '${name}' must receive function highlighting in the child file`);
+		}
+		index.dispose();
+	} finally {
+		fs.rmSync(rootDirectory, { recursive: true, force: true });
+	}
+}
+
+verifyWorkspaceIndex().then(verifyInheritedFunctionAliases).then(() => {
 	console.log("Modular refactor smoke tests passed.");
 }).catch(error => {
 	console.error(error);

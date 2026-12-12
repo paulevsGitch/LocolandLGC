@@ -4,6 +4,8 @@
 const { formatLgcText } = require("./formatter");
 /** @type {typeof import("./parser")} */
 const { resolveVariable } = require("./parser");
+/** @type {typeof import("./label-highlighting")} */
+const { findLabelAt, isGotoTargetAt, renameLabelEdits } = require("./label-highlighting");
 /** @type {typeof import("./models")} */
 const { ActiveFunctionCall } = require("./models");
 /** @type {typeof import("./language-constants")} */
@@ -362,23 +364,77 @@ class SignatureHelpProvider {
 	}
 }
 
-/** Definition provider for workspace function declarations. */
+/** Definition provider for labels, variables, constants and workspace functions. */
 class DefinitionProvider {
-	/** @param {*} vscode VS Code API namespace. @param {*} workspaceIndex Workspace declaration index. */
-	constructor(vscode, workspaceIndex) { this.vscode = vscode; this.workspaceIndex = workspaceIndex; }
-	/** Resolves a function reference to its indexed declaration location. 
- * @param {import("vscode").TextDocument} document Document containing the requested symbol.
- * @param {import("vscode").Position} position Cursor position used to resolve the symbol or call.
- * @returns {import("vscode").Definition | null} Definition location, or `null` when no workspace definition is available.
- */
+	/** @param {*} vscode VS Code API namespace. @param {*} workspaceIndex Workspace declaration index.
+	 * @param {*} [documentCache] Parsed-document cache used for lexical and source-local declarations.
+	 */
+	constructor(vscode, workspaceIndex, documentCache = null) {
+		this.vscode = vscode;
+		this.workspaceIndex = workspaceIndex;
+		this.documentCache = documentCache;
+	}
+	/** Resolves a symbol reference to the source location of its declaration.
+	 * Local declarations take priority, followed by included workspace sources and functions.
+	 * @param {import("vscode").TextDocument} document Document containing the requested symbol.
+	 * @param {import("vscode").Position} position Cursor position used to resolve the symbol or call.
+	 * @returns {import("vscode").Definition | null} Definition location, or `null` when no source definition is available.
+	 */
 	provideDefinition(document, position) {
 		const vscode = this.vscode;
 		const range = document.getWordRangeAtPosition(position, /[A-Za-z_]\w*/);
 		if (!range) return null;
-		const fn = this.workspaceIndex.workspaceFunctions.get(document.getText(range));
-		if (fn && fn.uri && fn.position !== undefined) {
-			return new vscode.Location(fn.uri, documentPositionFromOffset(vscode, fn.uri, fn.position));
+		const name = document.getText(range);
+		const offset = document.offsetAt(range.start);
+		const sourceText = document.getText();
+		const parsed = this.documentCache ? this.documentCache.get(document).parsedSource : null;
+		/**
+		 * @param {*} uri Definition source URI.
+		 * @param {import("./models").SourcePosition|number} sourcePosition Declaration position or offset.
+		 * @returns {import("vscode").Location|null} Location for a source-backed declaration.
+		 */
+		const location = (uri, sourcePosition) => uri && sourcePosition !== undefined
+			? new vscode.Location(uri, documentPositionFromOffset(vscode, uri, sourcePosition)) : null;
+
+		if (parsed) {
+			const label = findLabelAt(sourceText, parsed, name, offset);
+			if (label) return new vscode.Location(document.uri, document.positionAt(label.token.start));
+			if (isGotoTargetAt(sourceText, parsed, offset)) return null;
+
+			const variable = findVariableAt(parsed, name, offset);
+			if (variable && variable.token) {
+				return new vscode.Location(document.uri, document.positionAt(variable.token.start));
+			}
+			const constant = parsed.constants.get(name);
+			if (constant && constant.nameToken) {
+				return new vscode.Location(document.uri, document.positionAt(constant.nameToken.start));
+			}
+			const localFunction = (parsed.functions || []).find(item =>
+				item.name === name && item.bodyOpenOffset !== null && item.bodyOpenOffset !== undefined);
+			if (localFunction) {
+				return new vscode.Location(document.uri, documentPositionFromOffset(vscode, document.uri, localFunction.position || localFunction.offset));
+			}
 		}
+
+		const includes = parseIncludeDirectives(sourceText);
+		const indexedVariables = this.workspaceIndex.workspaceVariableEntries.get(name) || [];
+		const visibleVariable = indexedVariables.find(item => item && (isAlwaysAvailableSource(item.source) ||
+			isFunctionSourceIncluded(item.source, includes, offset)));
+		if (visibleVariable && visibleVariable.uri && visibleVariable.position !== undefined) {
+			const target = location(visibleVariable.uri, visibleVariable.position);
+			if (target) return target;
+		}
+
+		const indexedConstants = this.workspaceIndex.workspaceConstantEntries.get(name) || [];
+		const visibleConstant = indexedConstants.find(item => item && (isAlwaysAvailableSource(item.source) ||
+			isFunctionSourceIncluded(item.source, includes, offset)));
+		if (visibleConstant && visibleConstant.uri && visibleConstant.position !== undefined) {
+			const target = location(visibleConstant.uri, visibleConstant.position);
+			if (target) return target;
+		}
+
+		const fn = this.workspaceIndex.workspaceFunctions.get(name);
+		if (fn && fn.uri && fn.position !== undefined) return location(fn.uri, fn.position);
 		return null;
 	}
 }
@@ -404,7 +460,7 @@ class WorkspaceSymbolProvider {
 	}
 }
 
-/** F2 rename provider for lexical variables, local #defines and user-defined functions. */
+/** F2 rename provider for lexical variables, labels, local #defines and user-defined functions. */
 class RenameProvider {
 	/** @param {*} vscode VS Code API namespace. @param {*} documentCache Parsed-document cache.
 	 * @param {Array<object>} functionCatalog Engine function entries. @param {Array<object>} constantCatalog Engine constants.
@@ -416,7 +472,7 @@ class RenameProvider {
 		this.constantCatalog = constantCatalog;
 	}
 	/**
-	 * Resolves a selected variable, user macro or user function before renaming.
+	 * Resolves a selected variable, label, user macro or user function before renaming.
 	 * Standard engine catalogue symbols are intentionally non-renameable.
 	 * @param {*} document LGC text document.
 	 * @param {*} position Cursor position.
@@ -426,11 +482,13 @@ class RenameProvider {
 	prepareRename(document, position) {
 		const vscode = this.vscode;
 		const range = document.getWordRangeAtPosition(position, /[A-Za-z_]\w*/);
-		if (!range) throw new Error("Place the cursor on a variable, #define constant or user-defined function to rename it.");
+		if (!range) throw new Error("Place the cursor on a variable, label, #define constant or user-defined function to rename it.");
 		const cached = this.documentCache.get(document);
 		const name = document.getText(range);
 		const offset = document.offsetAt(range.start);
 		const parsed = cached.parsedSource;
+		const sourceText = document.getText();
+		if (findLabelAt(sourceText, parsed, name, offset)) return { range, placeholder: name };
 		if (findVariableAt(parsed, name, offset)) return { range, placeholder: name };
 		if (this.constantCatalog.some(item => item.name === name)) {
 			throw new Error("Standard engine constants cannot be renamed.");
@@ -443,7 +501,7 @@ class RenameProvider {
 		if ((parsed.functions || []).some(fn => fn.name === name && !fn.external && fn.bodyOpenOffset !== null)) {
 			return { range, placeholder: name };
 		}
-		throw new Error("Only variables, parameters, local #define constants and user-defined functions can be renamed in the current file.");
+		throw new Error("Only variables, parameters, labels, local #define constants and user-defined functions can be renamed in the current file.");
 	}
 	/**
 	 * Builds a rename edit for the selected user-owned symbol.
@@ -459,6 +517,10 @@ class RenameProvider {
 		if (!range) return null;
 		const name = document.getText(range);
 		const offset = document.offsetAt(range.start);
+		const sourceText = document.getText();
+		if (findLabelAt(sourceText, parsed, name, offset)) {
+			return renameLabelEdits(this.vscode, parsed, sourceText, document, position, newName);
+		}
 		if (findVariableAt(parsed, name, offset)) return renameVariableEdits(this.vscode, document, parsed, position, newName);
 		const isEngineFunction = this.functionCatalog.some(item => item.name === name);
 		if (isEngineFunction) throw new Error("Standard engine functions cannot be renamed.");

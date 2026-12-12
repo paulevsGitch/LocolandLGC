@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.3 — Language control flow, formatting and OpenLocoland API support
+
+- Reject the unsupported `continue` statement and add `goto` statements with label recognition.
+- Highlight object-like `#define` aliases to known functions using the function foreground; resolve those aliases against target signatures.
+- Format array initializers with fewer than 50 elements on one line and wrap larger arrays after each 20 elements.
+- Document direction angles consistently as values from 0 to 256, including `GetDirection` and menu/wind helpers.
+- Add the typed OpenLocoland `GetModVid(string modId)` API entry and keep it distinct from the native engine/header catalogue.
+- Update OpenLocoland runtime notes for the v0.2.14 mod support and map-script sandbox changes.
+- Add regression tests for `continue`, `goto` labels, function aliases, array layout and `GetModVid` availability.
+
 ## 0.2.2 — Standard API documentation precedence
 
 - Preserve the prepared English descriptions from `data/functions.json` and `data/constants.json` when the matching standard-library function or constant is parsed from `maps/script`.

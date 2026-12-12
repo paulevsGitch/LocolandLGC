@@ -8,12 +8,13 @@ Language support for Locoland `.lgc` scripts.
 - IntelliSense for the engine API extracted from the supplied `export.lgc`, including function signatures, optional parameters and English hover documentation.
 - Completion and hover data for commonly used helpers from the supplied script set (`basefunctions.lgc`, `ai_functions.lgc`, capture, environment, weather and reinforcement scripts).
 - Workspace indexing of `.lgc` files for user-defined functions and `#define` constants.
-- Signature help, navigation to workspace function declarations and workspace symbol search.
-- Static diagnostics for unmatched delimiters, undeclared variables and unknown types, case-sensitive function names and declaration order, function arity and argument types, assignments to explicitly typed variables, non-constant variable initializers, unsupported `int` declarations in `for` headers, invalid comma separators in `for` clauses, duplicate variable/constant declarations, repeated assignment operators, repeated type names in declarations, mixed string/integer addition and likely missing statement semicolons.
+- Signature help, Go To Definition for labels, variables, constants and workspace functions, plus workspace symbol search.
+- Support for `goto` statements and labels; unsupported `continue` statements receive an error diagnostic.
+- Static diagnostics for unsupported `continue` statements and ternary operators, unmatched delimiters, undeclared variables and unknown types, case-sensitive function names and declaration order, function arity and argument types, assignments to explicitly typed variables, non-constant variable initializers, unsupported `int` declarations in `for` headers, invalid comma separators in `for` clauses, duplicate variable/constant declarations, repeated assignment operators, repeated type names in declarations, mixed string/integer addition and likely missing statement semicolons.
 - Function-name collision diagnostics for duplicate definitions, unsupported overloads and user functions that reuse engine API names. The checker recognizes `#ifndef FunctionName` fallback declarations used by the supplied script library.
-- Scope-aware **F2** renaming for variables, user-defined `#define` constants and user-defined functions. Standard engine API symbols are reserved, and variable references follow lexical scope.
+- Scope-aware **F2** renaming for variables, labels, user-defined `#define` constants and user-defined functions. Standard engine API symbols are reserved, and variable and label references follow their lexical or function scope.
 - Snippets for functions, control flow, unit iteration, train iteration and common `Action()` patterns.
-- Configurable source formatting for whole documents and selected ranges, with indentation, brace placement, operator spacing, parenthesis spacing, comma spacing, blank-line and `switch` label options. Formatting preserves string literals, comments and preprocessor directives.
+- Configurable source formatting for whole documents and selected ranges, with indentation, brace placement, operator spacing, parenthesis spacing, comma spacing, blank-line and `switch` label options. Array initializers with fewer than 50 elements stay on one line; larger arrays wrap after each 20 elements. Formatting preserves string literals, comments and preprocessor directives.
 - Context-ranked variable completion: local variables and parameters first, then current-script symbols, included scripts, standard globals and engine constants.
 - Separate configurable foreground colours for `int` and `string` variables and parameters.
 
@@ -66,12 +67,18 @@ Formatting options are available under **Locoland Logic Script**:
 | `lgc.format.keepEmptyBlocksSingleLine` | `true` | Keep empty blocks as `{}`. |
 | `lgc.format.insertFinalNewline` | `true` | Ensure the formatted file ends with a newline. |
 
-Variable syntax colours are configurable independently of the editor theme defaults:
+Semantic syntax colours are configurable independently of the editor theme defaults:
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
+| `lgc.colors.defineConstant` | `#569CD6` | Foreground colour for `#define` and engine constants. |
+| `lgc.colors.functionAlias` | `#DCDCAA` | Foreground colour for `#define` aliases that resolve to functions. |
 | `lgc.colors.intVariable` | `#9CDCFE` | Foreground colour for `int` variables and parameters. |
 | `lgc.colors.stringVariable` | `#CE9178` | Foreground colour for `string` variables and parameters. |
+| `lgc.colors.unusedSymbol` | `#808080` | Foreground colour for unused local variables and constants. |
+| `lgc.colors.goto` | `#d63fb5` | Foreground colour for `goto` keywords. |
+| `lgc.colors.label` | `#ff95e8` | Foreground colour for label declarations and `goto` targets. |
+| `lgc.colors.unusedLabel` | `#808080` | Foreground colour for labels without incoming `goto` statements. |
 
 Example configuration using Allman braces and tabs:
 
@@ -172,11 +179,13 @@ Completed declarations, assignments, calls, `return` statements and similar stat
 
 ### Rename symbols
 
-Place the cursor on a variable, a user-defined `#define` name or a user-defined function name and press **F2**. Variable renames follow lexical bindings, including function parameters and nested-block shadowing. Define and function renames update references in the current script. Standard engine functions and constants are reserved and cannot be renamed.
+Place the cursor on a variable, label declaration or `goto` target, a user-defined `#define` name or a user-defined function name and press **F2**. Variable renames follow lexical bindings, including function parameters and nested-block shadowing. Label renames update the declaration and `goto` targets in the same function. Define and function renames update references in the current script. Standard engine functions and constants are reserved and cannot be renamed.
+
+Use **Go to Definition** on a label, variable or constant reference to navigate to its declaration. Definitions from included workspace scripts are resolved when the corresponding source is available in the workspace index.
 
 ## API data and language assumptions
 
-`data/functions.json` contains 452 functions extracted from the native API and the complete transitive include tree rooted at `header.lgc`. `data/constants.json` contains 666 constants: the 471 original catalogue records plus object-like defines found throughout the standard header sources. The generated English references are available in [docs/FUNCTIONS.md](docs/FUNCTIONS.md), [docs/CONSTANTS.md](docs/CONSTANTS.md) and [docs/GLOBAL_VARIABLES.md](docs/GLOBAL_VARIABLES.md).
+`data/functions.json` contains 452 functions extracted from the native API and the complete transitive include tree rooted at `header.lgc`, plus the separate `GetModVid` OpenLocoland API entry. `data/constants.json` contains 666 constants: the 471 original catalogue records plus object-like defines found throughout the standard header sources. The generated English references are available in [docs/FUNCTIONS.md](docs/FUNCTIONS.md), [docs/CONSTANTS.md](docs/CONSTANTS.md) and [docs/GLOBAL_VARIABLES.md](docs/GLOBAL_VARIABLES.md).
 
 File-scope declarations are recognized even when preceded by preprocessor definitions. All functions from source files in the transitive include closure of the standard `header.lgc` are globally visible based on the `source` metadata in `data/functions.json`; no individual names are special-cased. Other script-library helpers still require the corresponding preceding `#include`. The engine declarations in `export.lgc` do not consistently spell out return types. Parameter types are taken from the declarations; script-function return types are inferred only when all observed return expressions have the same known type. Uncertain return types are intentionally marked as `unknown` so the checker does not invent certainty.
 

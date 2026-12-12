@@ -1,8 +1,8 @@
 # LGC Functions Reference
 
-Functions declared by the engine API and implemented in the transitive standard `header.lgc` include tree.
+Functions declared by the engine API, the transitive standard `header.lgc` include tree and the OpenLocoland runtime API.
 
-**Entries:** 452. Parameter names and types, optionality, signatures, return types and English descriptions are recorded explicitly. `unknown` is retained only when supplied declarations and implementations do not establish a reliable type.
+**Entries:** 453. Parameter names and types, optionality, signatures, return types and English descriptions are recorded explicitly. `unknown` is retained only when supplied declarations and implementations do not establish a reliable type.
 
 ## `ai_default_event.lgc`
 
@@ -277,7 +277,7 @@ Functions declared by the engine API and implemented in the transitive standard 
 | `EnvironmentTact` | `void` | `EnvironmentTact()` | Updates environmental effects such as weather, wind and quakes. |
 | `Meteorites` | `void` | `Meteorites()` | Spawns meteorites across the map at recurring intervals. |
 | `Quake` | `void` | `Quake(int time, int sound)` | Starts a screen/map earthquake for the specified duration in milliseconds, with the selected sound setting. |
-| `SetWindEx` | `void` | `SetWindEx(int w_speed, int w_dir)` | Sets wind speed and direction using the extended environment helper. |
+| `SetWindEx` | `void` | `SetWindEx(int w_speed, int w_dir)` | Sets wind speed and direction using the extended environment helper. The `w_dir` direction angle must be in the range 0 to 256. |
 
 ## `explode.lgc`
 
@@ -305,12 +305,12 @@ Functions declared by the engine API and implemented in the transitive standard 
 | `charat` | `char` | `charat(string str, int index)` | Returns the character at the requested string index. |
 | `Cos` | `int` | `Cos(int angle)` | Returns the cosine of an angle, scaled by 1024, producing values in the range -1024 to 1024. The input angle must be in the range 0 to 256. |
 | `CountGamma` | `int` | `CountGamma(int g1, int g2, int time)` | Calculates an intermediate gamma value between two endpoint values over the supplied time interval. |
-| `CreateSprite` | `int` | `CreateSprite(int nvid, int x, int y, int z, int dir = 0, int parent = 0)` | Creates a sprite and returns its unique object identifier. |
+| `CreateSprite` | `int` | `CreateSprite(int nvid, int x, int y, int z, int dir = 0, int parent = 0)` | Creates a sprite and returns its unique object identifier. The optional `dir` angle must be in the range 0 to 256. |
 | `CreateText` | `int` | `CreateText(int font_vid, int x, int y, int z, string text, int behave = 0)` | Creates a text sprite. The font VID must identify a sprite in the `B_TEXT` class. |
 | `CreateTextFromFile` | `int` | `CreateTextFromFile(int font_vid, int x, int y, int z, string filename, int behave = 0)` | Creates a text sprite and loads its contents from a file. The font VID must identify a `B_TEXT` sprite; `ESCnn` markers in the file switch fonts. |
 | `DelReg` | `unknown` | `DelReg(string path, string name)` | Deletes the named value from the specified registry path. |
 | `Destroy` | `unknown` | `Destroy(int unit)` | Destroys the specified unit. |
-| `DirectionTo` | `int` | `DirectionTo(int unit, int x, int y)` | Calculates the direction from a unit to the specified world point. |
+| `DirectionTo` | `int` | `DirectionTo(int unit, int x, int y)` | Calculates the direction angle from a unit to the specified world point, in the range 0 to 256. |
 | `Effect` | `unknown` | `Effect(int effect, int var1, int var2 = 0, int duration = 0)` | Starts an engine effect. Use the `EFF_*` constants to select the effect kind and its effect-specific parameters. |
 | `Exec` | `unknown` | `Exec(string command)` | Launches an executable or command in Windows. |
 | `Exit` | `unknown` | `Exit(string next_program = "")` | Exits the game to Windows and optionally starts the supplied next program. |
@@ -330,7 +330,7 @@ Functions declared by the engine API and implemented in the transitive standard 
 | `GetAnimation` | `int` | `GetAnimation(int unit)` | Returns the unit's current animation identifier. |
 | `GetCommands` | `string` | `GetCommands(int unit)` | Returns the command string assigned to a unit. |
 | `GetDefaultRegPath` | `string` | `GetDefaultRegPath()` | Returns the registry path configured for the game. |
-| `GetDirection` | `int` | `GetDirection(int unit)` | Returns the unit's current direction. |
+| `GetDirection` | `int` | `GetDirection(int unit)` | Returns the unit's current direction angle in the range 0 to 256. |
 | `GetEffectState` | `int` | `GetEffectState(int eff)` | Returns the current effect-state value for the requested effect. |
 | `GetGamma` | `int` | `GetGamma()` | InterpolateGamma(int g1, int g2, int time) |
 | `GetGroundZ` | `int` | `GetGroundZ(int x, int y)` | Returns the ground height (Z coordinate) at the requested map position. |
@@ -365,12 +365,12 @@ Functions declared by the engine API and implemented in the transitive standard 
 | `Log` | `unknown` | `Log(string str)` | Writes the supplied string to the game script log. |
 | `MapSizeX` | `int` | `MapSizeX()` | Returns the map width in map-coordinate units. |
 | `MapSizeY` | `int` | `MapSizeY()` | Returns the map height in map-coordinate units. |
-| `MenuAction` | `unknown` | `MenuAction(int nvid, int ndir, int action, int var1 = 0, int var2 = 0, int var3 = 0)` | Applies an action to matching menu objects. An `ndir` value of `999999` matches any direction. |
-| `MenuCreate` | `int` | `MenuCreate(int nvid, int ndir, int x, int y, int z)` | Creates a menu object and returns its unique object identifier. |
-| `MenuFind` | `int` | `MenuFind(int nvid, int ndir)` | Finds a menu object by NVID and direction. An `ndir` value of `999999` matches any direction. |
+| `MenuAction` | `unknown` | `MenuAction(int nvid, int ndir, int action, int var1 = 0, int var2 = 0, int var3 = 0)` | Applies an action to matching menu objects. The `ndir` direction angle is in the range 0 to 256; `999999` matches any direction. |
+| `MenuCreate` | `int` | `MenuCreate(int nvid, int ndir, int x, int y, int z)` | Creates a menu object using a direction angle in the range 0 to 256 and returns its unique object identifier. |
+| `MenuFind` | `int` | `MenuFind(int nvid, int ndir)` | Finds a menu object by NVID and direction. The `ndir` direction angle is in the range 0 to 256; `999999` matches any direction. |
 | `MenuLClick` | `int` | `MenuLClick()` | Reports a left-click over a menu object. |
 | `MenuLoad` | `unknown` | `MenuLoad(string filename)` | Loads menu objects from the specified file. |
-| `MenuNDirUnderCursor` | `int` | `MenuNDirUnderCursor()` | Returns the direction value of the menu button under the cursor. |
+| `MenuNDirUnderCursor` | `int` | `MenuNDirUnderCursor()` | Returns the direction angle of the menu button under the cursor, in the range 0 to 256. |
 | `MenuNVidUnderCursor` | `int` | `MenuNVidUnderCursor()` | Returns the NVID of the menu button under the cursor. |
 | `MenuRClick` | `int` | `MenuRClick()` | Reports a right-click over a menu object. |
 | `MenuRelease` | `unknown` | `MenuRelease()` | Removes all currently loaded menu objects. |
@@ -419,7 +419,7 @@ Functions declared by the engine API and implemented in the transitive standard 
 | `SetSoundVolume` | `unknown` | `SetSoundVolume(int volume)` | Sets the sound volume for the requested channel or group. |
 | `SetStateBar` | `unknown` | `SetStateBar(int flag)` | Updates the state/progress bar displayed by the interface. |
 | `SetVidData` | `unknown` | `SetVidData(int nvid, int type, int var)` | Sets the selected VID property for the object identified by `nvid`. |
-| `SetWind` | `unknown` | `SetWind(int wind, int direct)` | Sets the wind value in the game engine. |
+| `SetWind` | `unknown` | `SetWind(int wind, int direct)` | Sets the wind value in the game engine. The `direct` direction angle must be in the range 0 to 256. |
 | `Sin` | `int` | `Sin(int angle)` | Returns the sine of an angle, scaled by 1024, producing values in the range -1024 to 1024. The input angle must be in the range 0 to 256. |
 | `SizeTo` | `int` | `SizeTo(int unit, int x, int y)` | Returns the distance from a unit to the specified map point. |
 | `StopMovie` | `unknown` | `StopMovie()` | Stops movie playback. |
@@ -528,10 +528,10 @@ Functions declared by the engine API and implemented in the transitive standard 
 | Function | Return type | Signature | Description |
 |---|---|---|---|
 | `Create` | `int` | `Create(int nvid, int x, int y, int z)` | #define GetUnitVid GetVid |
-| `CreateEx` | `int` | `CreateEx(int nvid, int x, int y, int z, int dir)` | Legacy five-argument wrapper for creating a unit at the specified position and direction. |
-| `GetDir` | `int` | `GetDir(int unit)` | Returns the current direction of the specified unit. |
+| `CreateEx` | `int` | `CreateEx(int nvid, int x, int y, int z, int dir)` | Legacy five-argument wrapper for creating a unit at the specified position and direction. The `dir` angle must be in the range 0 to 256. |
+| `GetDir` | `int` | `GetDir(int unit)` | Returns the current direction angle of the specified unit, in the range 0 to 256. |
 | `GetVid` | `int` | `GetVid(int nvid, int type)` | Compatibility function alias for `GetVidData()` provided by `#define GetVid GetVidData` in `obsolete.lgc`. |
-| `MenuDir` | `int` | `MenuDir()` | Returns the direction value of the menu button that was pressed. |
+| `MenuDir` | `int` | `MenuDir()` | Returns the direction angle of the menu button that was pressed, in the range 0 to 256. |
 | `MenuSelectVid` | `int` | `MenuSelectVid()` | Returns the NVID of the button currently under the mouse cursor. |
 | `MenuVid` | `int` | `MenuVid()` | Returns the NVID associated with the menu button currently selected by the mouse. |
 | `Message` | `void` | `Message(string text, int x, int y)` | Displays a text message at the supplied screen/map coordinates using the legacy message helper. |
@@ -545,6 +545,14 @@ Functions declared by the engine API and implemented in the transitive standard 
 | `SetSound` | `void` | `SetSound(int volume)` | Sets the legacy sound volume level. |
 | `SetVid` | `unknown` | `SetVid(int nvid, int type, int var)` | Compatibility function alias for `SetVidData()` provided by `#define SetVid SetVidData` in `obsolete.lgc`. |
 | `sprintf` | `unknown` | `sprintf(string format, int int_or_string)` | Compatibility function alias for `Printf()` provided by `#define sprintf Printf` in `obsolete.lgc`. |
+
+## `OpenLocoland`
+
+1 function(s).
+
+| Function | Return type | Signature | Description |
+|---|---|---|---|
+| `GetModVid` | `int` | `GetModVid(string modId)` | Returns the in-game VID for a mod type identified by its string ID (for example, "mod_name"). Returns 0 when no currently loaded mod provides that type. |
 
 ## `optfields.lgc`
 
@@ -604,7 +612,7 @@ Functions declared by the engine API and implemented in the transitive standard 
 | `ai_train_check_type` | `int` | `ai_train_check_type(int num)` | Checks the train formation against the requested train type code. |
 | `ai_train_create_help` | `void` | `ai_train_create_help()` | Creates a helper AI train when the standard AI logic detects that its current force needs reinforcement. |
 | `ai_train_need_help` | `unknown` | `ai_train_need_help()` | Returns whether the AI train system has reached the configured point at which it needs additional support. |
-| `arr_cpp` | `void` | `arr_cpp(int *a1, int *a2)` | Copies train-composition values from one integer array argument into another. Both parameters are typed pointers and accept whole-array arguments. |
+| `arr_cpp` | `void` | `arr_cpp(int *a1, int *a2)` | Copies train-composition values from one integer array argument into another. Both parameters explicitly accept arrays. |
 | `arr_gettype` | `void` | `arr_gettype(int *train, int traintype)` | Expands a train-formation type code into its unit-NVID composition array and writes it into the supplied array. |
 | `BuildLinker` | `int` | `BuildLinker(int depo, int i, int k, int type)` | Builds a linker unit used to connect or extend a train formation. |
 | `BuildRebuldTrain` | `void` | `BuildRebuldTrain(int depo, int i)` | Builds a replacement train used to restore or complete an existing formation. |

@@ -456,6 +456,185 @@ const compactFormatted = formatLgcText('int f(){int a=1+2;return a;}', {
 assert(compactFormatted.includes('  int a=1+2;'), "operator spacing and indentation size settings should be honored");
 assert(!compactFormatted.endsWith("\n"), "insertFinalNewline=false should be honored");
 
+const shortArrayFormatted = formatLgcText("int short_values[] = {0,1,2};");
+assert(shortArrayFormatted.includes("{ 0, 1, 2 }"), "arrays with fewer than fifty elements should be formatted on one line");
+assert.strictEqual(formatLgcText(shortArrayFormatted), shortArrayFormatted,
+	"single-line array formatting should be idempotent");
+assert(formatLgcText("int empty_values[] = {};").includes("= {};"),
+	"empty array initializers should remain on one line");
+const largeArraySource = `int large_values[] = {${Array.from({ length: 50 }, (_value, index) => index).join(",")}};`;
+const largeArrayFormatted = formatLgcText(largeArraySource);
+const largeArrayBody = largeArrayFormatted.slice(largeArrayFormatted.indexOf("{") + 1, largeArrayFormatted.indexOf("}"));
+const largeArrayLineCounts = largeArrayBody.split("\n")
+	.map(line => (line.match(/\b\d+\b/g) || []).length).filter(count => count > 0);
+assert.deepStrictEqual(largeArrayLineCounts, [20, 20, 10],
+	"arrays with fifty or more elements should wrap after each group of twenty elements");
+assert.strictEqual(formatLgcText(largeArrayFormatted), largeArrayFormatted,
+	"multi-line array formatting should be idempotent");
+
+const gotoSource = [
+	"void GotoExample() {",
+	"\tgoto TheLabel;",
+	"TheLabel:",
+	"\treturn;",
+	"}"
+].join("\n");
+const gotoParsed = parseSource(gotoSource, null);
+const gotoDocument = makeDocumentForText(gotoSource);
+const gotoDiagnostics = analyzeDocument(gotoDocument, gotoParsed,
+	makeFunctionMap(gotoDocument, gotoParsed), makeConstantMap(gotoParsed));
+assert(!gotoDiagnostics.some(item => item.message.includes("TheLabel")),
+	"goto targets and label declarations must not be reported as unknown values");
+assert(!gotoDiagnostics.some(item => item.code === "lgc.missingSemicolon"),
+	"goto statements and label declarations must pass statement-terminator checks");
+const missingGotoSource = [
+	"void MissingGotoTarget() {",
+	"\tgoto MissingLabel;",
+	"}"
+].join("\n");
+const missingGotoParsed = parseSource(missingGotoSource, null);
+const missingGotoDocument = makeDocumentForText(missingGotoSource);
+const missingGotoDiagnostics = analyzeDocument(missingGotoDocument, missingGotoParsed,
+	makeFunctionMap(missingGotoDocument, missingGotoParsed), makeConstantMap(missingGotoParsed));
+assert(missingGotoDiagnostics.some(item => item.code === "lgc.unknownGotoLabel" && item.message.includes("MissingLabel")),
+	"goto targets without a label in the same function must receive an error diagnostic");
+const crossFunctionGotoSource = [
+	"void FirstFunction() {",
+	"\tgoto SharedLabel;",
+	"}",
+	"void SecondFunction() {",
+	"SharedLabel:",
+	"\treturn;",
+	"}"
+].join("\n");
+const crossFunctionParsed = parseSource(crossFunctionGotoSource, null);
+const crossFunctionDocument = makeDocumentForText(crossFunctionGotoSource);
+const crossFunctionDiagnostics = analyzeDocument(crossFunctionDocument, crossFunctionParsed,
+	makeFunctionMap(crossFunctionDocument, crossFunctionParsed), makeConstantMap(crossFunctionParsed));
+assert(crossFunctionDiagnostics.some(item => item.code === "lgc.unknownGotoLabel"),
+	"a label declared in another function must not satisfy a goto target");
+const { findUnusedLabelRanges } = require("../src/label-highlighting");
+const labelHighlightSource = [
+	"void LabelHighlighting() {",
+	"\tgoto UsedLabel;",
+	"UnusedLabel:",
+	"\treturn;",
+	"UsedLabel:",
+	"\treturn;",
+	"}"
+].join("\n");
+const labelHighlightParsed = parseSource(labelHighlightSource, null);
+assert.deepStrictEqual(findUnusedLabelRanges(labelHighlightSource, labelHighlightParsed).map(range =>
+	labelHighlightSource.slice(range.start, range.end)), ["UnusedLabel"],
+	"labels without incoming goto statements must be returned for grey highlighting while used labels stay normal");
+const grammar = require("../syntaxes/lgc.tmLanguage.json");
+const gotoGrammar = grammar.repository.control.patterns.find(item => item.name === "meta.goto.lgc");
+assert(gotoGrammar && gotoGrammar.captures["2"].name === "entity.name.label.lgc",
+	"goto targets must receive the label syntax scope");
+
+const continueSource = "void InvalidContinue() {\n\tcontinue;\n}";
+const continueParsed = parseSource(continueSource, null);
+const continueDocument = makeDocumentForText(continueSource);
+const continueDiagnostics = analyzeDocument(continueDocument, continueParsed,
+	makeFunctionMap(continueDocument, continueParsed), makeConstantMap(continueParsed));
+assert(continueDiagnostics.some(item => item.code === "lgc.unsupportedContinue"),
+	"continue must receive an explicit unsupported-language diagnostic");
+
+const aliasSource = [
+	"#define func_a func_b",
+	"void func_b(int value) {}",
+	"void AliasCall() {",
+	"\tfunc_a();",
+	"}",
+	"void SecondAliasCall() {",
+	"\tfunc_a();",
+	"}"
+].join("\n");
+const aliasParsed = parseSource(aliasSource, null);
+const aliasDocument = makeDocumentForText(aliasSource);
+const aliasDiagnostics = analyzeDocument(aliasDocument, aliasParsed,
+	makeFunctionMap(aliasDocument, aliasParsed), makeConstantMap(aliasParsed));
+assert(aliasDiagnostics.some(item => item.code === "lgc.missingRequiredArguments" && item.message.includes("func_a")),
+	"object-like #define aliases to functions must reuse the target function signature");
+
+const { collectFunctionAliases, findFunctionAliasRanges, findDefinedIdentifierRanges } = require("../src/define-highlighting");
+const { tokenize } = require("../src/lexer");
+const aliasHighlights = collectFunctionAliases(aliasSource, new Map([["func_b", {}]]));
+assert.strictEqual(aliasHighlights.get("func_a").target, "func_b",
+	"a direct object-like define targeting a known function must be classified as a function alias");
+const aliasRanges = findFunctionAliasRanges(tokenize(aliasSource), aliasHighlights);
+assert.strictEqual(aliasRanges.length, 5,
+	"function aliases and every known function identifier, including the target function declaration, must receive the function-name foreground");
+const aliasTargetOffset = aliasSource.indexOf("func_b");
+assert(aliasRanges.some(range => range.start === aliasTargetOffset && range.end === aliasTargetOffset + "func_b".length),
+	"the function name on the right-hand side of a #define alias must receive the function foreground");
+const aliasCatalogSource = [
+	"#define RandomAlias Random",
+	"#define RandomAlias2 RandomAlias",
+	"void AliasCatalogCall() {",
+	"\tRandomAlias2(10);",
+	"}"
+].join("\n");
+const aliasCatalogParsed = parseSource(aliasCatalogSource, null);
+const aliasCatalogDocument = makeDocumentForText(aliasCatalogSource);
+const aliasCatalogFunctions = makeFunctionMap(aliasCatalogDocument, aliasCatalogParsed);
+const chainedFunctionAliases = collectFunctionAliases(aliasCatalogSource, aliasCatalogFunctions);
+assert.strictEqual(chainedFunctionAliases.get("RandomAlias")?.target, "Random",
+	"an alias to a catalogue function must receive function highlighting");
+assert.strictEqual(chainedFunctionAliases.get("RandomAlias2")?.target, "Random",
+	"function highlighting must resolve chains of object-like macro aliases");
+const aliasDefinedNames = require("../src/define-highlighting").collectDefinedNames(aliasCatalogSource);
+for (const aliasName of chainedFunctionAliases.keys()) aliasDefinedNames.delete(aliasName);
+assert(!findDefinedIdentifierRanges(tokenize(aliasCatalogSource), aliasDefinedNames)
+	.some(range => aliasCatalogSource.slice(range.start, range.end) === "RandomAlias2"),
+	"function aliases must be excluded from the constant decoration set");
+const includedAliasUsageSource = "void IncludedAliasCall() {\n\tExternalFuncAlias();\n}";
+const includedFunctionAliases = collectFunctionAliases(
+	includedAliasUsageSource,
+	new Map([["func_b", {}]]),
+	new Map([["ExternalFuncAlias", { value: "func_b", params: null }]])
+);
+assert.strictEqual(includedFunctionAliases.get("ExternalFuncAlias").target, "func_b",
+	"function aliases declared in visible included files must be resolved from indexed workspace defines");
+assert.strictEqual(findFunctionAliasRanges(tokenize(includedAliasUsageSource), includedFunctionAliases).length, 1,
+	"calls to a function alias declared in an included file must receive the function foreground");
+
+const builtinFunctionCatalogue = require("../data/functions.json");
+const builtinFunctions = new Map(builtinFunctionCatalogue.map(item => [item.name, item]));
+const builtinNamesWithoutIncludes = ["Random", "GetDirection"];
+assert(builtinNamesWithoutIncludes.every(name => builtinFunctions.has(name)),
+	"the built-in function highlight regression must use names registered in functions.json");
+const standaloneBuiltinSource = [
+	"void ChildBuiltInScript() {",
+	"\tRandom(10);",
+	"\tGetDirection(1);",
+	"}"
+].join("\n");
+const standaloneBuiltinFunctions = collectFunctionAliases(standaloneBuiltinSource, builtinFunctions);
+const standaloneBuiltinRanges = findFunctionAliasRanges(tokenize(standaloneBuiltinSource), standaloneBuiltinFunctions);
+assert.strictEqual(standaloneBuiltinRanges.length, 2,
+	"all functions declared in functions.json must receive function highlighting even when their built-in source is not included");
+assert(builtinNamesWithoutIncludes.every(name => standaloneBuiltinFunctions.has(name)),
+	"catalogue function names must be seeded into the function classification without any local or inherited #define");
+
+const extensionSource = require("fs").readFileSync(require("path").join(__dirname, "../src/extension.js"), "utf8");
+assert(!/#(?:[0-9A-Fa-f]{3}){1,2}\b/.test(extensionSource),
+	"extension.js must not contain hard-coded hexadecimal colours");
+const colorSettings = require("../package.json").contributes.configuration.properties;
+assert.strictEqual(colorSettings["lgc.colors.goto"].default, "#d63fb5",
+	"goto foreground must be configurable with the requested default colour");
+assert.strictEqual(colorSettings["lgc.colors.label"].default, "#ff95e8",
+	"label foreground must be configurable with the requested default colour");
+for (const setting of ["defineConstant", "functionAlias", "intVariable", "stringVariable", "unusedSymbol", "goto", "label", "unusedLabel"]) {
+	assert(colorSettings[`lgc.colors.${setting}`], `lgc.colors.${setting} must be declared in package.json`);
+}
+
+const { KEYWORDS, CONTROL_WORDS } = require("../src/language-constants");
+assert(KEYWORDS.includes("goto") && !KEYWORDS.includes("continue"),
+	"goto must be offered as a supported keyword and continue must not be offered as a supported keyword");
+assert(CONTROL_WORDS.has("goto") && CONTROL_WORDS.has("continue"),
+	"both goto and the rejected continue token must remain reserved for parser recognition");
+
 const formatter = require("../src/formatter");
 const tokenSample = 'string s="// /* } ;"; /* block\n comment */ int x=a->b[0]+1; // tail\n';
 const originalTokens = formatter.scanTokens(tokenSample).map(token => token.value);
@@ -466,6 +645,22 @@ assert(!crlfFormatted.replace(/\r\n/g, "").includes("\n"), "the source CRLF line
 
 const catalog = require("../data/functions.json");
 const constantCatalog = require("../data/constants.json");
+const getModVid = catalog.find(item => item.name === "GetModVid");
+assert(getModVid && getModVid.signature === "GetModVid(string modId)" && getModVid.returnType === "int",
+	"GetModVid must be added as a typed OpenLocoland API function");
+assert(getModVid.description.includes("mod_name") && getModVid.description.includes("Returns 0"),
+	"GetModVid documentation must explain the mod string identifier and the zero fallback");
+assert(catalog.find(item => item.name === "GetDirection").description.includes("0 to 256"),
+	"GetDirection documentation must state the complete direction-angle range");
+assert(catalog.find(item => item.name === "MenuFind").description.includes("0 to 256"),
+	"menu direction documentation must state the complete angle range as well as the wildcard");
+const getModVidSource = "void ResolveMod() {\n\tint vid;\n\tvid = GetModVid(\"mod_name\");\n}";
+const getModVidParsed = parseSource(getModVidSource, null);
+const getModVidDocument = makeDocumentForText(getModVidSource);
+const getModVidDiagnostics = analyzeDocument(getModVidDocument, getModVidParsed,
+	makeFunctionMap(getModVidDocument, getModVidParsed), makeConstantMap(getModVidParsed));
+assert(!getModVidDiagnostics.some(item => item.code === "lgc.unknownFunction"),
+	"GetModVid must be available without a standard-header include in OpenLocoland scripts");
 assert(catalog.length >= 200, "built-in and helper catalog should be populated");
 assert(constantCatalog.length >= 400, "engine constants should be populated");
 assert(catalog.every(item => !/[А-Яа-яЁё]/.test(item.description)), "function documentation must be English");

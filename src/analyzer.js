@@ -20,8 +20,10 @@ const GLOBAL_VARIABLES_BY_NAME = new Map(GLOBAL_VARIABLE_CATALOG.map(item => [it
 const {
 	CONTINUATION_TOKENS, preprocessorLines, findForLoopIntDeclarations, findMissingSemicolonTokens,
 	findForLoopSeparatorErrors, findRepeatedAssignmentTokens, findDuplicateDeclarationTokens,
-	findEmptyAssignmentTokens, findEmptyControlConditionTokens, findUnsupportedTernaryTokens
+	findEmptyAssignmentTokens, findEmptyControlConditionTokens, findUnsupportedTernaryTokens, findUnsupportedContinueTokens
 } = require("./syntax-checks");
+/** @type {typeof import("./label-highlighting")} */
+const { findMissingGotoTargets } = require("./label-highlighting");
 
 /** @typedef {Map<string, import("./models").VariableDeclaration[]>} VariableMap */
 
@@ -583,7 +585,7 @@ function isConstantVisible(constant, parsed, includes = [], useOffset = Number.M
  * @returns {boolean} Whether the function is globally visible through the standard header.
  */
 function isAlwaysAvailableFunction(item) {
-	return Boolean(item && isAlwaysAvailableSource(item.source));
+	return Boolean(item && (isAlwaysAvailableSource(item.source) || item.category === "OpenLocoland API"));
 }
 
 /**
@@ -620,7 +622,7 @@ function resolveVisibleFunction(name, callToken, parsed, functions, functionCata
 		const key = `${fn.name}:${fn.source || ""}:${fn.offset ?? ""}`;
 		if (seen.has(key)) continue;
 		seen.add(key);
-		if (isAlwaysAvailableSource(fn.source) || isFunctionSourceIncluded(fn.source, includes, callToken.start)) return fn;
+		if (isAlwaysAvailableFunction(fn) || isFunctionSourceIncluded(fn.source, includes, callToken.start)) return fn;
 	}
 	return null;
 }
@@ -794,10 +796,13 @@ function findUnknownValueIdentifiers(tokens, parsed, constants, functions, sourc
 		if (conditionallyDefinedByLine[token.line]?.has(token.value)) continue;
 		if (resolveVariable(variables, token.value, token.start)) continue;
 		if (hasVisibleWorkspaceGlobalVariable(token.value, workspaceVariableEntries, includes, token.start)) continue;
-		if (tokens[i + 1]?.value === "(" || tokens[i - 1]?.value === "." || tokens[i - 1]?.value === "->") continue;
-		if ((parsed.functions || []).some(fn => fn.paramStartOffset !== undefined && token.start >= fn.paramStartOffset && token.start <= fn.paramEndOffset)) continue;
 		const previous = tokens[i - 1]?.value;
 		const next = tokens[i + 1]?.value;
+		const lineStart = sourceText.lastIndexOf("\n", token.start - 1) + 1;
+		const startsStatement = !sourceText.slice(lineStart, token.start).trim() || [";", "{", "}"].includes(previous);
+		if (previous === "goto" || (next === ":" && startsStatement)) continue;
+		if (tokens[i + 1]?.value === "(" || tokens[i - 1]?.value === "." || tokens[i - 1]?.value === "->") continue;
+		if ((parsed.functions || []).some(fn => fn.paramStartOffset !== undefined && token.start >= fn.paramStartOffset && token.start <= fn.paramEndOffset)) continue;
 		if (valueBefore.has(previous) || valueAfter.has(next)) result.push(token);
 	}
 	return result;
@@ -1021,6 +1026,16 @@ function analyzeDocument(VSCODE, document, parsed, functions, constants, workspa
 		diagnostics.push(diagnostic(VSCODE, document, token,
 			"The ternary conditional operator is not supported by LGC. Replace it with an if/else statement.",
 			VSCODE.DiagnosticSeverity.Error, "lgc.unsupportedTernaryOperator"));
+	}
+	for (const token of findUnsupportedContinueTokens(tokens, sourceText)) {
+		diagnostics.push(diagnostic(VSCODE, document, token,
+			"The 'continue' statement is not supported by LGC. Use the loop condition or an if/else branch to control iteration.",
+			VSCODE.DiagnosticSeverity.Error, "lgc.unsupportedContinue"));
+	}
+	for (const token of findMissingGotoTargets(sourceText, parsed)) {
+		diagnostics.push(diagnostic(VSCODE, document, token,
+			`Unknown goto label '${token.value}'. Declare '${token.value}:' inside the same function, or correct the target name.`,
+			VSCODE.DiagnosticSeverity.Error, "lgc.unknownGotoLabel"));
 	}
 	const variables = createAnalysisVariableMap(parsed.variables, sourceText.length);
 	const analysisParsed = { ...parsed, variables };
@@ -1263,7 +1278,13 @@ function analyzeDocument(VSCODE, document, parsed, functions, constants, workspa
 		const close = findMatching(tokens, i + 1, "(", ")");
 		if (close < 0) continue;
 		const args = splitTokenArguments(tokens, i + 2, close);
-		const fn = resolveVisibleFunction(token.value, token, parsed, functions, functionCatalog, workspaceFunctionEntries, includes);
+		let fn = resolveVisibleFunction(token.value, token, parsed, functions, functionCatalog, workspaceFunctionEntries, includes);
+		if (!fn) {
+			const alias = visibleConstants.get(token.value);
+			const targetMatch = alias && !alias.params && Number(alias.definitionOffset ?? -1) <= token.start
+				? String(alias.value || "").trim().match(/^([A-Za-z_]\w*)$/) : null;
+			if (targetMatch) fn = resolveVisibleFunction(targetMatch[1], token, parsed, functions, functionCatalog, workspaceFunctionEntries, includes);
+		}
 		if (fn && config.get("checkArrayArguments", true)) {
 			for (let argIndex = 0; argIndex < args.length; argIndex++) {
 				const argument = args[argIndex];

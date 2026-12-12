@@ -314,6 +314,20 @@ function findUnsupportedTernaryTokens(tokens, sourceText = "") {
 }
 
 /**
+ * Finds uses of `continue`, which is not supported by the LGC language.
+ * Comments and string literals are absent from the semantic token stream; preprocessor
+ * directives are ignored because their text is not compiled as an ordinary statement.
+ *
+ * @param {import("./models").Token[]} tokens Semantic token stream.
+ * @param {string} sourceText Complete source text, used to skip preprocessor directives.
+ * @returns {import("./models").Token[]} Unsupported `continue` keyword tokens.
+ */
+function findUnsupportedContinueTokens(tokens, sourceText = "") {
+	const ignoredLines = sourceText ? preprocessorLines(tokens, sourceText) : new Set();
+	return (tokens || []).filter(token => token.value === "continue" && !ignoredLines.has(token.line));
+}
+
+/**
  * Finds empty conditions in control-flow statements. Empty `for (;;)` headers remain valid
  * because the loop syntax has explicit clause separators; `if ()`, `while ()` and `switch ()`
  * are always invalid.
@@ -432,6 +446,7 @@ module.exports = {
 	findEmptyAssignmentTokens,
 	findEmptyControlConditionTokens,
 	findUnsupportedTernaryTokens,
+	findUnsupportedContinueTokens,
 	findDuplicateDeclarationTokens,
 	preprocessorBranchPath,
 	mutuallyExclusiveBranches

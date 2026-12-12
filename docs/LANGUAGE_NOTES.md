@@ -188,3 +188,17 @@ All source-module functions and methods have JSDoc with typed parameters and ret
 ### Array arguments
 
 Any function, including a user-defined function, can receive an entire array through a typed pointer parameter, for example `Consume(int *values)`. The array argument is valid only when the corresponding parameter uses `*`; passing an array to a scalar parameter is an error. Conversely, a known scalar argument cannot be passed to a pointer parameter. Array-parameter declarators such as `int values[]` are rejected in favour of explicit pointer syntax. Standard APIs use the same `isPointer` and `acceptsArray` metadata in `data/functions.json`.
+
+
+## Control flow, labels and array formatting (0.2.3)
+
+- `continue` is not part of the LGC language and is diagnosed as an unsupported statement.
+- The virtual-machine behaviour supports `goto Label;` and statement labels written as `Label:`. Labels are identifiers at the beginning of a statement; they are not variable declarations.
+- The formatter keeps array initializers with 1–49 elements on one line, for example `{ 0, 1, 2 }`. Initializers with 50 or more elements are split into rows of up to 20 elements. Nested commas in function calls and other grouped expressions do not count as array-element separators.
+- Direction values and angles documented by the engine API use the range 0–256. The `999999` value documented by `MenuAction` and `MenuFind` is a wildcard sentinel, not a direction angle.
+
+## OpenLocoland runtime API
+
+`GetModVid(string modId)` is an OpenLocoland runtime function separate from the legacy Locoland engine API. It returns the in-game VID assigned to a mod type identified by a string ID such as `"mod_name"`; it returns `0` when no currently loaded mod provides that type.
+
+The OpenLocoland v0.2.14 release description, published on December 7, 2026, describes the first step of mod support: mods can contribute objects, vehicles, weapons, images, icons, sounds, names and ground textures, or change game values; maps declare which mods they use. The same release description says that map scripts can no longer start external programs or write files outside the game. These are runtime restrictions and mod-loading capabilities, not additional LGC syntax rules. See the [v0.2.14 release description](https://www.moddb.com/mods/openlocoland/downloads/openlocoland-v0214-setup).

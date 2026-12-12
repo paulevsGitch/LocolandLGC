@@ -7,7 +7,7 @@
  * @type {Set<string>}
  */
 const CONTROL_WORDS = new Set([
-	"if", "iff", "else", "while", "for", "do", "switch", "case", "return", "sizeof"
+	"if", "iff", "else", "while", "for", "do", "switch", "case", "return", "goto", "continue", "sizeof"
 ]);
 
 /**
@@ -24,7 +24,7 @@ const TYPE_WORDS = new Set(["int", "string", "char", "void"]);
  */
 const KEYWORDS = Object.freeze([
 	"if", "else", "while", "for", "do", "switch", "case", "default",
-	"break", "continue", "return", "static", "extern", "int", "string", "char", "void"
+	"break", "goto", "return", "static", "extern", "int", "string", "char", "void"
 ]);
 
 /**

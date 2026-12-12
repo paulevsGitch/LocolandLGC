@@ -32,9 +32,13 @@ const { formatLgcText } = require("./formatter");
 /** @type {typeof import("./refactor")} */
 const { findVariableAt, variableReferenceTokens, renameVariableEdits, codeActionsForDiagnostics } = require("./refactor");
 /** @type {typeof import("./define-highlighting")} */
-const { collectDefinedNames, findDefinedIdentifierRanges } = require("./define-highlighting");
+const { collectDefinedNames, findDefinedIdentifierRanges, collectFunctionAliases, findFunctionAliasRanges } = require("./define-highlighting");
 /** @type {typeof import("./variable-highlighting")} */
 const { findTypedVariableRanges, findUnusedSymbolRanges } = require("./variable-highlighting");
+/** @type {typeof import("./label-highlighting")} */
+const {
+	findLabelHighlightRanges, findGotoKeywordRanges, findUnusedLabelRanges
+} = require("./label-highlighting");
 /** @type {Array<import("./models").GlobalVariableCatalogueEntry>} */
 const GLOBAL_VARIABLE_CATALOG = require("../data/global-variables.json");
 /**
@@ -44,10 +48,14 @@ const GLOBAL_VARIABLE_CATALOG = require("../data/global-variables.json");
  * @property {import("./document-cache").DocumentCacheStore} documentCache Parsed-document cache.
  * @property {import("vscode").DiagnosticCollection} diagnosticCollection Published diagnostics.
  * @property {Map<string, ReturnType<typeof setTimeout>>} diagnosticTimers Pending diagnostic refresh timers.
- * @property {import("vscode").TextEditorDecorationType} defineDecoration Bold-blue constant decoration.
+ * @property {import("vscode").TextEditorDecorationType} defineDecoration Configured bold decoration for constants.
+ * @property {import("vscode").TextEditorDecorationType} functionAliasDecoration Function foreground for catalogue functions and #define aliases.
  * @property {import("vscode").TextEditorDecorationType} intVariableDecoration Color decoration for int variables.
  * @property {import("vscode").TextEditorDecorationType} stringVariableDecoration Color decoration for string variables.
  * @property {import("vscode").TextEditorDecorationType} unusedSymbolDecoration Pale decoration for unused variables and constants.
+ * @property {import("vscode").TextEditorDecorationType} gotoDecoration Configured decoration for goto keywords.
+ * @property {import("vscode").TextEditorDecorationType} labelDecoration Configured bright decoration for label declarations and goto targets.
+ * @property {import("vscode").TextEditorDecorationType} unusedLabelDecoration Grey decoration for labels without incoming goto statements.
  */
 /** @type {ExtensionState|undefined} */
 let activeState;
@@ -55,6 +63,60 @@ let activeState;
 let workspaceFunctionEntriesForTests = new Map();
 /** @type {Map<string, import("./models").VariableDeclaration[]>} */
 let workspaceVariableEntriesForTests = new Map();
+
+/**
+ * Creates every semantic colour decoration from the user's `lgc.colors` settings.
+ * @param {import("vscode").WorkspaceConfiguration} config LGC colour configuration.
+ * @returns {Pick<ExtensionState, "defineDecoration"|"functionAliasDecoration"|"intVariableDecoration"|"stringVariableDecoration"|"unusedSymbolDecoration"|"gotoDecoration"|"labelDecoration"|"unusedLabelDecoration">} Configured decoration instances.
+ */
+function createColorDecorations(config) {
+	return {
+		defineDecoration: VSCODE.window.createTextEditorDecorationType({
+			fontWeight: "bold",
+			color: config.get("defineConstant")
+		}),
+		functionAliasDecoration: VSCODE.window.createTextEditorDecorationType({
+			color: config.get("functionAlias")
+		}),
+		intVariableDecoration: VSCODE.window.createTextEditorDecorationType({
+			color: config.get("intVariable")
+		}),
+		stringVariableDecoration: VSCODE.window.createTextEditorDecorationType({
+			color: config.get("stringVariable")
+		}),
+		unusedSymbolDecoration: VSCODE.window.createTextEditorDecorationType({
+			color: config.get("unusedSymbol"),
+			opacity: "0.65"
+		}),
+		gotoDecoration: VSCODE.window.createTextEditorDecorationType({
+			color: config.get("goto")
+		}),
+		labelDecoration: VSCODE.window.createTextEditorDecorationType({
+			color: config.get("label"),
+			fontWeight: "bold"
+		}),
+		unusedLabelDecoration: VSCODE.window.createTextEditorDecorationType({
+			color: config.get("unusedLabel"),
+			opacity: "0.65"
+		})
+	};
+}
+
+/**
+ * Disposes all current semantic colour decorations before they are recreated.
+ * @param {ExtensionState} state Active extension state holding the old decorations.
+ * @returns {void} Releases the old decoration instances.
+ */
+function disposeColorDecorations(state) {
+	state.defineDecoration.dispose();
+	state.functionAliasDecoration.dispose();
+	state.intVariableDecoration.dispose();
+	state.stringVariableDecoration.dispose();
+	state.unusedSymbolDecoration.dispose();
+	state.gotoDecoration.dispose();
+	state.labelDecoration.dispose();
+	state.unusedLabelDecoration.dispose();
+}
 
 /** Refreshes static-analysis diagnostics for every currently open LGC document.
  * @param {ExtensionState} state Active extension resources and workspace index.
@@ -68,7 +130,7 @@ function refreshOpenDiagnostics(state) {
 }
 
 /**
- * Applies the standard blue, bold decoration to names known as #define or engine constants.
+ * Applies constant decorations and function foregrounds to known names and function aliases.
  * @param {*} state Active extension state.
  * @param {*} editor VS Code text editor.
  
@@ -79,9 +141,13 @@ function updateDefineHighlights(state, editor) {
 	const document = editor.document;
 	if (document.languageId !== "lgc") {
 		editor.setDecorations(state.defineDecoration, []);
+		if (state.functionAliasDecoration) editor.setDecorations(state.functionAliasDecoration, []);
 		if (state.intVariableDecoration) editor.setDecorations(state.intVariableDecoration, []);
 		if (state.stringVariableDecoration) editor.setDecorations(state.stringVariableDecoration, []);
 		if (state.unusedSymbolDecoration) editor.setDecorations(state.unusedSymbolDecoration, []);
+		if (state.gotoDecoration) editor.setDecorations(state.gotoDecoration, []);
+		if (state.labelDecoration) editor.setDecorations(state.labelDecoration, []);
+		if (state.unusedLabelDecoration) editor.setDecorations(state.unusedLabelDecoration, []);
 		return;
 	}
 	const text = document.getText();
@@ -95,16 +161,31 @@ function updateDefineHighlights(state, editor) {
 			if (isConstantVisible(constant, cached.parsedSource, includes, text.length)) visibleWorkspaceConstants.set(name, constant);
 		}
 	}
+	// A child script inherits object-like defines from every parent which includes it.
+	// These are not direct includes of the child, so resolve the preprocessor environment
+	// at each parent include site through the workspace index before classifying aliases.
+	if (typeof state.workspaceIndex.getInheritedDefines === "function") {
+		for (const [name, constant] of state.workspaceIndex.getInheritedDefines(document.uri)) {
+			if (!cached.parsedSource.constants.has(name)) visibleWorkspaceConstants.set(name, constant);
+		}
+	}
+	const tokens = tokenize(text);
+	const functions = state.workspaceIndex.makeFunctionMap(cached.parsedSource);
+	const availableDefines = new Map(visibleWorkspaceConstants);
+	for (const [name, constant] of cached.parsedSource.constants) availableDefines.set(name, constant);
+	const functionAliases = collectFunctionAliases(text, functions, availableDefines);
 	const names = collectDefinedNames(text, CONSTANT_CATALOG, visibleWorkspaceConstants);
-	const ranges = findDefinedIdentifierRanges(tokenize(text), names).map(range =>
+	for (const alias of functionAliases.keys()) names.delete(alias);
+	const toRanges = values => values.map(item =>
+		new VSCODE.Range(document.positionAt(item.start), document.positionAt(item.end)));
+	const ranges = findDefinedIdentifierRanges(tokens, names).map(range =>
 		new VSCODE.Range(document.positionAt(range.start), document.positionAt(range.end))
 	);
 	editor.setDecorations(state.defineDecoration, ranges);
+	if (state.functionAliasDecoration) editor.setDecorations(state.functionAliasDecoration, toRanges(findFunctionAliasRanges(tokens, functionAliases)));
 	const typedRanges = findTypedVariableRanges(
-		text, cached.parsedSource, tokenize(text), state.workspaceIndex.workspaceVariableEntries, GLOBAL_VARIABLE_CATALOG
+		text, cached.parsedSource, tokens, state.workspaceIndex.workspaceVariableEntries, GLOBAL_VARIABLE_CATALOG
 	);
-	const toRanges = values => values.map(item =>
-		new VSCODE.Range(document.positionAt(item.start), document.positionAt(item.end)));
 	if (state.intVariableDecoration) editor.setDecorations(state.intVariableDecoration, toRanges(typedRanges.int));
 	if (state.stringVariableDecoration) editor.setDecorations(state.stringVariableDecoration, toRanges(typedRanges.string));
 	/** @type {{variables:Array<{start:number,end:number}>,constants:Array<{start:number,end:number}>}} */
@@ -113,6 +194,13 @@ function updateDefineHighlights(state, editor) {
 	const unused = [...unusedRanges.variables, ...unusedRanges.constants].map(range =>
 		new VSCODE.Range(document.positionAt(range.start), document.positionAt(range.end)));
 	if (state.unusedSymbolDecoration) editor.setDecorations(state.unusedSymbolDecoration, unused);
+	const labelRanges = toRanges(findLabelHighlightRanges(text, cached.parsedSource));
+	if (state.labelDecoration) editor.setDecorations(state.labelDecoration, labelRanges);
+	const gotoRanges = toRanges(findGotoKeywordRanges(cached.parsedSource));
+	if (state.gotoDecoration) editor.setDecorations(state.gotoDecoration, gotoRanges);
+	const unusedLabelRanges = findUnusedLabelRanges(text, cached.parsedSource).map(range =>
+		new VSCODE.Range(document.positionAt(range.start), document.positionAt(range.end)));
+	if (state.unusedLabelDecoration) editor.setDecorations(state.unusedLabelDecoration, unusedLabelRanges);
 }
 
 /** Refreshes define highlighting in all currently visible text editors.
@@ -165,25 +253,13 @@ function activate(context) {
 	const workspaceIndex = new WorkspaceIndex(VSCODE, FUNCTION_CATALOG, CONSTANT_CATALOG, parseForWorkspace);
 	const documentCache = new DocumentCacheStore(parseForWorkspace, workspaceIndex, VSCODE);
 	const diagnosticCollection = VSCODE.languages.createDiagnosticCollection("lgc");
-	const colorConfig = VSCODE.workspace.getConfiguration("lgc.colors");
-	const defineDecoration = VSCODE.window.createTextEditorDecorationType({ fontWeight: "bold", color: "#569CD6" });
-	const intVariableDecoration = VSCODE.window.createTextEditorDecorationType({
-		color: colorConfig.get("intVariable", "#9CDCFE")
-	});
-	const stringVariableDecoration = VSCODE.window.createTextEditorDecorationType({
-		color: colorConfig.get("stringVariable", "#CE9178")
-	});
-	/** @type {import("vscode").TextEditorDecorationType} */
-	const unusedSymbolDecoration = VSCODE.window.createTextEditorDecorationType({
-		color: "#808080",
-		opacity: "0.65"
-	});
+	const colorDecorations = createColorDecorations(VSCODE.workspace.getConfiguration("lgc.colors"));
 	const diagnosticTimers = new Map();
 	activeState = {
 		workspaceIndex, documentCache, diagnosticCollection, diagnosticTimers,
-		defineDecoration, intVariableDecoration, stringVariableDecoration, unusedSymbolDecoration
+		...colorDecorations
 	};
-	context.subscriptions.push(diagnosticCollection, defineDecoration, intVariableDecoration, stringVariableDecoration, unusedSymbolDecoration);
+	context.subscriptions.push(diagnosticCollection, ...Object.values(colorDecorations));
 	const selector = { language: "lgc", scheme: "file" };
 	context.subscriptions.push(
 		VSCODE.languages.registerDocumentFormattingEditProvider(selector, new FormattingProvider(VSCODE)),
@@ -191,7 +267,7 @@ function activate(context) {
 		VSCODE.languages.registerCompletionItemProvider(selector, new CompletionProvider(VSCODE, documentCache), ".", "#"),
 		VSCODE.languages.registerHoverProvider(selector, new HoverProvider(VSCODE, documentCache)),
 		VSCODE.languages.registerSignatureHelpProvider(selector, new SignatureHelpProvider(VSCODE, documentCache), "(", ","),
-		VSCODE.languages.registerDefinitionProvider(selector, new DefinitionProvider(VSCODE, workspaceIndex)),
+		VSCODE.languages.registerDefinitionProvider(selector, new DefinitionProvider(VSCODE, workspaceIndex, documentCache)),
 		VSCODE.languages.registerWorkspaceSymbolProvider(new WorkspaceSymbolProvider(VSCODE, workspaceIndex)),
 		VSCODE.languages.registerRenameProvider(selector, new RenameProvider(VSCODE, documentCache, FUNCTION_CATALOG, CONSTANT_CATALOG)),
 		VSCODE.languages.registerCodeActionsProvider(
@@ -242,15 +318,10 @@ function activate(context) {
 	context.subscriptions.push(VSCODE.workspace.onDidChangeConfiguration(event => {
 		if (!event.affectsConfiguration("lgc.colors")) return;
 		const config = VSCODE.workspace.getConfiguration("lgc.colors");
-		activeState.intVariableDecoration.dispose();
-		activeState.stringVariableDecoration.dispose();
-		activeState.intVariableDecoration = VSCODE.window.createTextEditorDecorationType({
-			color: config.get("intVariable", "#9CDCFE")
-		});
-		activeState.stringVariableDecoration = VSCODE.window.createTextEditorDecorationType({
-			color: config.get("stringVariable", "#CE9178")
-		});
-		context.subscriptions.push(activeState.intVariableDecoration, activeState.stringVariableDecoration);
+		disposeColorDecorations(activeState);
+		const colorDecorations = createColorDecorations(config);
+		Object.assign(activeState, colorDecorations);
+		context.subscriptions.push(...Object.values(colorDecorations));
 		refreshVisibleDefineHighlights(activeState);
 	}));
 	const fileWatcher = VSCODE.workspace.createFileSystemWatcher("**/*.lgc");
@@ -281,7 +352,7 @@ function activate(context) {
 	context.subscriptions.push(VSCODE.commands.registerCommand("lgc.renameVariable", () => {
 		const editor = VSCODE.window.activeTextEditor;
 		if (!editor || editor.document.languageId !== "lgc") {
-			VSCODE.window.showInformationMessage("Open an .lgc file and place the cursor on a variable to rename it.");
+			VSCODE.window.showInformationMessage("Open an .lgc file and place the cursor on a variable, label or user-defined symbol to rename it.");
 			return;
 		}
 		return VSCODE.commands.executeCommand("editor.action.rename");

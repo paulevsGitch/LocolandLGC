@@ -8,6 +8,9 @@
 			"include": "#preprocessor"
 		},
 		{
+			"include": "#labels"
+		},
+		{
 			"include": "#strings"
 		},
 		{
@@ -128,12 +131,24 @@
 		"control": {
 			"patterns": [
 				{
-					"name": "keyword.control.lgc",
-					"match": "\\b(?:if|iff|else|while|for|do|switch|case|default|break|continue|return|goto)\\b"
+					"name": "meta.goto.lgc",
+					"match": "\\b(goto)\\s+([A-Za-z_]\\w*)",
+					"captures": {
+						"1": {
+							"name": "keyword.control.lgc"
+						},
+						"2": {
+							"name": "entity.name.label.lgc"
+						}
+					}
+				},
+				{
+					"name": "invalid.illegal.unsupported-continue.lgc",
+					"match": "\\bcontinue\\b"
 				},
 				{
 					"name": "constant.language.lgc",
-					"match": "\\b(?:true|false|null|NULL)\\b"
+					"match": "\\b(?:if|iff|else|while|for|do|switch|case|default|break|return|goto)\\b"
 				}
 			]
 		},
@@ -170,6 +185,19 @@
 				{
 					"name": "punctuation.section.lgc",
 					"match": "[{}()\\[\\]]"
+				}
+			]
+		},
+		"labels": {
+			"patterns": [
+				{
+					"name": "meta.label.lgc",
+					"match": "^[\\t ]*([A-Za-z_]\\w*)(?=\\s*:)",
+					"captures": {
+						"1": {
+							"name": "entity.name.label.lgc"
+						}
+					}
 				}
 			]
 		}

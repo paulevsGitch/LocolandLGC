@@ -127,78 +127,6 @@
 		"external": true
 	},
 	{
-		"name": "ai_change_task",
-		"returnType": "void",
-		"params": [
-			{
-				"name": "train",
-				"type": "int",
-				"optional": false
-			},
-			{
-				"name": "new_task",
-				"type": "int",
-				"optional": false
-			},
-			{
-				"name": "options",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "ai_change_task(int train, int new_task, int options)",
-		"description": "Changes the recorded task of an AI train and resets its task timers, behaviour state and target according to the supplied task-change option flags.",
-		"category": "Standard header",
-		"source": "trainstactfunctions.lgc",
-		"external": false
-	},
-	{
-		"name": "ai_train_check",
-		"returnType": "void",
-		"params": [],
-		"signature": "ai_train_check()",
-		"description": "Runs the standard AI train-maintenance checks and updates the train task state.",
-		"category": "Standard header",
-		"source": "trainstactfunctions.lgc",
-		"external": false
-	},
-	{
-		"name": "ai_train_check_type",
-		"returnType": "int",
-		"params": [
-			{
-				"name": "num",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "ai_train_check_type(int num)",
-		"description": "Checks the train formation against the requested train type code.",
-		"category": "Standard header",
-		"source": "trainstactfunctions.lgc",
-		"external": false
-	},
-	{
-		"name": "ai_train_create_help",
-		"returnType": "void",
-		"params": [],
-		"signature": "ai_train_create_help()",
-		"description": "Creates a helper AI train when the standard AI logic detects that its current force needs reinforcement.",
-		"category": "Standard header",
-		"source": "trainstactfunctions.lgc",
-		"external": false
-	},
-	{
-		"name": "ai_train_need_help",
-		"returnType": "unknown",
-		"params": [],
-		"signature": "ai_train_need_help()",
-		"description": "Returns whether the AI train system has reached the configured point at which it needs additional support.",
-		"category": "Standard header",
-		"source": "trainstactfunctions.lgc",
-		"external": false
-	},
-	{
 		"name": "ArmyWeightCenter",
 		"returnType": "void",
 		"params": [
@@ -212,57 +140,6 @@
 		"description": "Calculates the army centre of mass and stores its X/Y coordinates in the shared `WeightX` and `WeightY` variables.",
 		"category": "Standard header",
 		"source": "ai_functions.lgc",
-		"external": false
-	},
-	{
-		"name": "arr_cpp",
-		"returnType": "void",
-		"params": [
-			{
-				"name": "a1",
-				"type": "int",
-				"optional": false,
-				"acceptsArray": true,
-				"isArray": false,
-				"isPointer": true
-			},
-			{
-				"name": "a2",
-				"type": "int",
-				"optional": false,
-				"acceptsArray": true,
-				"isArray": false,
-				"isPointer": true
-			}
-		],
-		"signature": "arr_cpp(int *a1, int *a2)",
-		"description": "Copies train-composition values from one integer array argument into another. Both parameters explicitly accept arrays.",
-		"category": "Standard header",
-		"source": "trainstactfunctions.lgc",
-		"external": false
-	},
-	{
-		"name": "arr_gettype",
-		"returnType": "void",
-		"params": [
-			{
-				"name": "train",
-				"type": "int",
-				"optional": false,
-				"acceptsArray": true,
-				"isArray": false,
-				"isPointer": true
-			},
-			{
-				"name": "traintype",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "arr_gettype(int *train, int traintype)",
-		"description": "Expands a train-formation type code into its unit-NVID composition array and writes it into the supplied array.",
-		"category": "Standard header",
-		"source": "trainstactfunctions.lgc",
 		"external": false
 	},
 	{
@@ -296,22 +173,6 @@
 		"source": "export.lgc",
 		"id": 161,
 		"external": true
-	},
-	{
-		"name": "bear",
-		"returnType": "void",
-		"params": [
-			{
-				"name": "unit",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "bear(int unit)",
-		"description": "Handles the white bear that emerges from the water.",
-		"category": "Standard header",
-		"source": "ai_default_event.lgc",
-		"external": false
 	},
 	{
 		"name": "BehaveBattleRadius",
@@ -360,22 +221,6 @@
 		"source": "export.lgc",
 		"id": 239,
 		"external": true
-	},
-	{
-		"name": "BuildingCapture",
-		"returnType": "void",
-		"params": [
-			{
-				"name": "building",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "BuildingCapture(int building)",
-		"description": "Default building-capture event hook; forwards the captured building to `dBuildingCapture`.",
-		"category": "Standard header",
-		"source": "ai_default_event.lgc",
-		"external": false
 	},
 	{
 		"name": "BuildLinker",
@@ -472,6 +317,22 @@
 		"description": "Builds a train at a depot from the supplied integer train-formation array.",
 		"category": "Standard header",
 		"source": "ai_functions.lgc",
+		"external": false
+	},
+	{
+		"name": "BuildingCapture",
+		"returnType": "void",
+		"params": [
+			{
+				"name": "building",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "BuildingCapture(int building)",
+		"description": "Default building-capture event hook; forwards the captured building to `dBuildingCapture`.",
+		"category": "Standard header",
+		"source": "ai_default_event.lgc",
 		"external": false
 	},
 	{
@@ -590,28 +451,6 @@
 		"category": "Engine API",
 		"source": "export.lgc",
 		"id": 156,
-		"external": true
-	},
-	{
-		"name": "charat",
-		"returnType": "char",
-		"params": [
-			{
-				"name": "str",
-				"type": "string",
-				"optional": false
-			},
-			{
-				"name": "index",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "charat(string str, int index)",
-		"description": "Returns the character at the requested string index.",
-		"category": "Engine API",
-		"source": "export.lgc",
-		"id": 153,
 		"external": true
 	},
 	{
@@ -819,7 +658,7 @@
 			}
 		],
 		"signature": "CreateEx(int nvid, int x, int y, int z, int dir)",
-		"description": "Legacy five-argument wrapper for creating a unit at the specified position and direction.",
+		"description": "Legacy five-argument wrapper for creating a unit at the specified position and direction. The `dir` angle must be in the range 0 to 256.",
 		"category": "Standard header",
 		"source": "obsolete.lgc",
 		"external": false
@@ -928,7 +767,7 @@
 			}
 		],
 		"signature": "CreateSprite(int nvid, int x, int y, int z, int dir = 0, int parent = 0)",
-		"description": "Creates a sprite and returns its unique object identifier.",
+		"description": "Creates a sprite and returns its unique object identifier. The optional `dir` angle must be in the range 0 to 256.",
 		"category": "Engine API",
 		"source": "export.lgc",
 		"id": 65,
@@ -1019,91 +858,6 @@
 		"external": false
 	},
 	{
-		"name": "dBuildingCapture",
-		"returnType": "void",
-		"params": [
-			{
-				"name": "building",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "dBuildingCapture(int building)",
-		"description": "Default building-capture handler for a captured building.",
-		"category": "Standard header",
-		"source": "ai_default_event_inherit.lgc",
-		"external": false
-	},
-	{
-		"name": "dDepoAttacked",
-		"returnType": "void",
-		"params": [
-			{
-				"name": "depo",
-				"type": "int",
-				"optional": false
-			},
-			{
-				"name": "enemy",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "dDepoAttacked(int depo, int enemy)",
-		"description": "Default depot event callback invoked when a depot is attacked.",
-		"category": "Standard header",
-		"source": "ai_default_event_inherit.lgc",
-		"external": false
-	},
-	{
-		"name": "dDepoBirth",
-		"returnType": "void",
-		"params": [
-			{
-				"name": "depo",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "dDepoBirth(int depo)",
-		"description": "Default depot event callback invoked when a depot is created or restored.",
-		"category": "Standard header",
-		"source": "ai_default_event_inherit.lgc",
-		"external": false
-	},
-	{
-		"name": "dDepoDestroy",
-		"returnType": "void",
-		"params": [
-			{
-				"name": "depo",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "dDepoDestroy(int depo)",
-		"description": "Default depot event callback invoked when a depot is destroyed.",
-		"category": "Standard header",
-		"source": "ai_default_event_inherit.lgc",
-		"external": false
-	},
-	{
-		"name": "dDepoFree",
-		"returnType": "void",
-		"params": [
-			{
-				"name": "depo",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "dDepoFree(int depo)",
-		"description": "Default depot event callback invoked when a depot becomes idle.",
-		"category": "Standard header",
-		"source": "ai_default_event_inherit.lgc",
-		"external": false
-	},
-	{
 		"name": "DeactiveTrain",
 		"returnType": "void",
 		"params": [
@@ -1117,22 +871,6 @@
 		"description": "Marks the specified train as inactive in AI train management.",
 		"category": "Standard header",
 		"source": "ai_functions.lgc",
-		"external": false
-	},
-	{
-		"name": "DeletePlayer",
-		"returnType": "void",
-		"params": [
-			{
-				"name": "num",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "DeletePlayer(int num)",
-		"description": "Deletes the player entry selected by its player-list index.",
-		"category": "Standard header",
-		"source": "menutact.lgc",
 		"external": false
 	},
 	{
@@ -1158,19 +896,19 @@
 		"external": true
 	},
 	{
-		"name": "dEnemyLinked",
+		"name": "DeletePlayer",
 		"returnType": "void",
 		"params": [
 			{
-				"name": "train",
+				"name": "num",
 				"type": "int",
 				"optional": false
 			}
 		],
-		"signature": "dEnemyLinked(int train)",
-		"description": "Default event handler invoked when an enemy train becomes linked.",
+		"signature": "DeletePlayer(int num)",
+		"description": "Deletes the player entry selected by its player-list index.",
 		"category": "Standard header",
-		"source": "ai_default_event_inherit.lgc",
+		"source": "menutact.lgc",
 		"external": false
 	},
 	{
@@ -1290,7 +1028,7 @@
 			}
 		],
 		"signature": "DirectionTo(int unit, int x, int y)",
-		"description": "Calculates the direction from a unit to the specified world point.",
+		"description": "Calculates the direction angle from a unit to the specified world point, in the range 0 to 256.",
 		"category": "Engine API",
 		"source": "export.lgc",
 		"id": 90,
@@ -1317,54 +1055,6 @@
 		"external": false
 	},
 	{
-		"name": "dMasterDestroy",
-		"returnType": "void",
-		"params": [
-			{
-				"name": "master",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "dMasterDestroy(int master)",
-		"description": "Default workshop event callback invoked when a workshop is destroyed.",
-		"category": "Standard header",
-		"source": "ai_default_event_inherit.lgc",
-		"external": false
-	},
-	{
-		"name": "dMineBlast",
-		"returnType": "void",
-		"params": [
-			{
-				"name": "mine",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "dMineBlast(int mine)",
-		"description": "Default mine event callback invoked when a mine detonates.",
-		"category": "Standard header",
-		"source": "ai_default_event_inherit.lgc",
-		"external": false
-	},
-	{
-		"name": "dMineRemove",
-		"returnType": "void",
-		"params": [
-			{
-				"name": "mine",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "dMineRemove(int mine)",
-		"description": "Default mine event callback invoked when a mine is disarmed or removed.",
-		"category": "Standard header",
-		"source": "ai_default_event_inherit.lgc",
-		"external": false
-	},
-	{
 		"name": "DoKeys",
 		"returnType": "void",
 		"params": [],
@@ -1388,192 +1078,6 @@
 		"description": "Decreases the selected player difficulty setting.",
 		"category": "Standard header",
 		"source": "menutact.lgc",
-		"external": false
-	},
-	{
-		"name": "dTrainArrive",
-		"returnType": "void",
-		"params": [
-			{
-				"name": "train",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "dTrainArrive(int train)",
-		"description": "Default train event callback invoked when a train reaches its destination.",
-		"category": "Standard header",
-		"source": "ai_default_event_inherit.lgc",
-		"external": false
-	},
-	{
-		"name": "dTrainAttacked",
-		"returnType": "void",
-		"params": [
-			{
-				"name": "train",
-				"type": "int",
-				"optional": false
-			},
-			{
-				"name": "enemy",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "dTrainAttacked(int train, int enemy)",
-		"description": "Default train event callback invoked when a train is attacked.",
-		"category": "Standard header",
-		"source": "ai_default_event_inherit.lgc",
-		"external": false
-	},
-	{
-		"name": "dTrainCreated",
-		"returnType": "void",
-		"params": [
-			{
-				"name": "train",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "dTrainCreated(int train)",
-		"description": "Default train event callback invoked immediately after a train is created.",
-		"category": "Standard header",
-		"source": "ai_default_event_inherit.lgc",
-		"external": false
-	},
-	{
-		"name": "dTrainDamage",
-		"returnType": "void",
-		"params": [
-			{
-				"name": "train",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "dTrainDamage(int train)",
-		"description": "Default train event callback invoked when the train is critically damaged.",
-		"category": "Standard header",
-		"source": "ai_default_event_inherit.lgc",
-		"external": false
-	},
-	{
-		"name": "dTrainDestroy",
-		"returnType": "void",
-		"params": [
-			{
-				"name": "train",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "dTrainDestroy(int train)",
-		"description": "Default train event callback invoked when a train is completely destroyed.",
-		"category": "Standard header",
-		"source": "ai_default_event_inherit.lgc",
-		"external": false
-	},
-	{
-		"name": "dTrainDestroyPower",
-		"returnType": "void",
-		"params": [
-			{
-				"name": "train",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "dTrainDestroyPower(int train)",
-		"description": "Default train event handler invoked when the train loses its power source.",
-		"category": "Standard header",
-		"source": "ai_default_event_inherit.lgc",
-		"external": false
-	},
-	{
-		"name": "dTrainNotAmmo",
-		"returnType": "void",
-		"params": [
-			{
-				"name": "train",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "dTrainNotAmmo(int train)",
-		"description": "Default train event callback invoked when the train has less than ten percent ammunition remaining.",
-		"category": "Standard header",
-		"source": "ai_default_event_inherit.lgc",
-		"external": false
-	},
-	{
-		"name": "dTrainNotPower",
-		"returnType": "void",
-		"params": [
-			{
-				"name": "train",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "dTrainNotPower(int train)",
-		"description": "Default train event handler invoked when the train has no power.",
-		"category": "Standard header",
-		"source": "ai_default_event_inherit.lgc",
-		"external": false
-	},
-	{
-		"name": "dTrainSplit",
-		"returnType": "void",
-		"params": [
-			{
-				"name": "train1",
-				"type": "int",
-				"optional": false
-			},
-			{
-				"name": "train2",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "dTrainSplit(int train1, int train2)",
-		"description": "Default train event callback invoked when a train is split into separate parts.",
-		"category": "Standard header",
-		"source": "ai_default_event_inherit.lgc",
-		"external": false
-	},
-	{
-		"name": "dUnitCreated",
-		"returnType": "void",
-		"params": [
-			{
-				"name": "unit",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "dUnitCreated(int unit)",
-		"description": "Default event handler invoked when a unit is created.",
-		"category": "Standard header",
-		"source": "ai_default_event_inherit.lgc",
-		"external": false
-	},
-	{
-		"name": "dUnitDestroy",
-		"returnType": "void",
-		"params": [
-			{
-				"name": "unit",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "dUnitDestroy(int unit)",
-		"description": "Default event handler invoked when a unit is destroyed.",
-		"category": "Standard header",
-		"source": "ai_default_event_inherit.lgc",
 		"external": false
 	},
 	{
@@ -1749,22 +1253,6 @@
 		"description": "Standard game event callback invoked when an enemy train is linked.",
 		"category": "Standard header",
 		"source": "ai_events.lgc",
-		"external": false
-	},
-	{
-		"name": "engine_death",
-		"returnType": "void",
-		"params": [
-			{
-				"name": "unit",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "engine_death(int unit)",
-		"description": "Handles the death of an engine unit in the standard AI event system.",
-		"category": "Standard header",
-		"source": "ai_default_event.lgc",
 		"external": false
 	},
 	{
@@ -3202,14 +2690,76 @@
 		"external": true
 	},
 	{
-		"name": "find_num",
+		"name": "FOpen",
+		"returnType": "int",
+		"params": [
+			{
+				"name": "filename",
+				"type": "string",
+				"optional": false
+			}
+		],
+		"signature": "FOpen(string filename)",
+		"description": "Opens a file and returns its unique file handle.",
+		"category": "Engine API",
+		"source": "export.lgc",
+		"id": 176,
+		"external": true
+	},
+	{
+		"name": "FRead",
 		"returnType": "unknown",
-		"params": [],
-		"signature": "find_num()",
-		"description": "Finds an available free index for train-tactics bookkeeping.",
+		"params": [
+			{
+				"name": "file",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "FRead(int file)",
+		"description": "Reads a value from the specified file handle.",
+		"category": "Engine API",
+		"source": "export.lgc",
+		"id": 175,
+		"external": true
+	},
+	{
+		"name": "FReadText",
+		"returnType": "string",
+		"params": [
+			{
+				"name": "f",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "FReadText(int f)",
+		"description": "Reads a text value from the supplied open file handle.",
 		"category": "Standard header",
-		"source": "trainstactfunctions.lgc",
+		"source": "basefunctions.lgc",
 		"external": false
+	},
+	{
+		"name": "FWrite",
+		"returnType": "unknown",
+		"params": [
+			{
+				"name": "file",
+				"type": "int",
+				"optional": false
+			},
+			{
+				"name": "variable",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "FWrite(int file, int variable)",
+		"description": "Appends a value to the specified file handle.",
+		"category": "Engine API",
+		"source": "export.lgc",
+		"id": 174,
+		"external": true
 	},
 	{
 		"name": "FindNearestSprite",
@@ -3380,23 +2930,6 @@
 		"external": false
 	},
 	{
-		"name": "FOpen",
-		"returnType": "int",
-		"params": [
-			{
-				"name": "filename",
-				"type": "string",
-				"optional": false
-			}
-		],
-		"signature": "FOpen(string filename)",
-		"description": "Opens a file and returns its unique file handle.",
-		"category": "Engine API",
-		"source": "export.lgc",
-		"id": 176,
-		"external": true
-	},
-	{
 		"name": "FortCaptured",
 		"returnType": "unknown",
 		"params": [
@@ -3413,59 +2946,36 @@
 		"external": false
 	},
 	{
-		"name": "FRead",
-		"returnType": "unknown",
+		"name": "GETSPRITE_ARMY",
+		"returnType": "int",
 		"params": [
 			{
-				"name": "file",
+				"name": "army",
 				"type": "int",
 				"optional": false
 			}
 		],
-		"signature": "FRead(int file)",
-		"description": "Reads a value from the specified file handle.",
-		"category": "Engine API",
-		"source": "export.lgc",
-		"id": 175,
-		"external": true
-	},
-	{
-		"name": "FReadText",
-		"returnType": "string",
-		"params": [
-			{
-				"name": "f",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "FReadText(int f)",
-		"description": "Reads a text value from the supplied open file handle.",
+		"signature": "GETSPRITE_ARMY(int army)",
+		"description": "Returns the sprite-search filter mask for the specified army.",
 		"category": "Standard header",
-		"source": "basefunctions.lgc",
+		"source": "export.lgc",
 		"external": false
 	},
 	{
-		"name": "FWrite",
-		"returnType": "unknown",
+		"name": "GETSPRITE_TYPE",
+		"returnType": "int",
 		"params": [
 			{
-				"name": "file",
-				"type": "int",
-				"optional": false
-			},
-			{
-				"name": "variable",
+				"name": "type",
 				"type": "int",
 				"optional": false
 			}
 		],
-		"signature": "FWrite(int file, int variable)",
-		"description": "Appends a value to the specified file handle.",
-		"category": "Engine API",
+		"signature": "GETSPRITE_TYPE(int type)",
+		"description": "Finds sprites whose sprite type matches the supplied type mask.",
+		"category": "Standard header",
 		"source": "export.lgc",
-		"id": 174,
-		"external": true
+		"external": false
 	},
 	{
 		"name": "GameTact",
@@ -3586,7 +3096,7 @@
 			}
 		],
 		"signature": "GetDir(int unit)",
-		"description": "Returns the current direction of the specified unit.",
+		"description": "Returns the current direction angle of the specified unit, in the range 0 to 256.",
 		"category": "Standard header",
 		"source": "obsolete.lgc",
 		"external": false
@@ -3602,7 +3112,7 @@
 			}
 		],
 		"signature": "GetDirection(int unit)",
-		"description": "Returns the unit's current direction.",
+		"description": "Returns the unit's current direction angle in the range 0 to 256.",
 		"category": "Engine API",
 		"source": "export.lgc",
 		"id": 88,
@@ -3652,27 +3162,6 @@
 		"external": false
 	},
 	{
-		"name": "GetFreeFlyers",
-		"returnType": "unknown",
-		"params": [
-			{
-				"name": "army",
-				"type": "int",
-				"optional": false
-			},
-			{
-				"name": "flyer_vid",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "GetFreeFlyers(int army, int flyer_vid)",
-		"description": "Returns the number of free flyer units of the requested VID available to the specified army.",
-		"category": "Standard header",
-		"source": "trainstactfunctions.lgc",
-		"external": false
-	},
-	{
 		"name": "GetFreeFlyerWagonInTrain",
 		"returnType": "unknown",
 		"params": [
@@ -3689,6 +3178,27 @@
 		],
 		"signature": "GetFreeFlyerWagonInTrain(int train, int flyer_wagon_vid)",
 		"description": "Finds a free flyer wagon in the supplied train and returns its unit handle.",
+		"category": "Standard header",
+		"source": "trainstactfunctions.lgc",
+		"external": false
+	},
+	{
+		"name": "GetFreeFlyers",
+		"returnType": "unknown",
+		"params": [
+			{
+				"name": "army",
+				"type": "int",
+				"optional": false
+			},
+			{
+				"name": "flyer_vid",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "GetFreeFlyers(int army, int flyer_vid)",
+		"description": "Returns the number of free flyer units of the requested VID available to the specified army.",
 		"category": "Standard header",
 		"source": "trainstactfunctions.lgc",
 		"external": false
@@ -3833,6 +3343,22 @@
 		"category": "Standard header",
 		"source": "basefunctions.lgc",
 		"external": false
+	},
+	{
+		"name": "GetModVid",
+		"returnType": "int",
+		"params": [
+			{
+				"name": "modId",
+				"type": "string",
+				"optional": false
+			}
+		],
+		"signature": "GetModVid(string modId)",
+		"description": "Returns the in-game VID for a mod type identified by its string ID (for example, \"mod_name\"). Returns 0 when no currently loaded mod provides that type.",
+		"category": "OpenLocoland API",
+		"source": "OpenLocoland",
+		"external": true
 	},
 	{
 		"name": "GetMoney",
@@ -4074,38 +3600,6 @@
 		"external": true
 	},
 	{
-		"name": "GETSPRITE_ARMY",
-		"returnType": "int",
-		"params": [
-			{
-				"name": "army",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "GETSPRITE_ARMY(int army)",
-		"description": "Returns the sprite-search filter mask for the specified army.",
-		"category": "Standard header",
-		"source": "export.lgc",
-		"external": false
-	},
-	{
-		"name": "GETSPRITE_TYPE",
-		"returnType": "int",
-		"params": [
-			{
-				"name": "type",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "GETSPRITE_TYPE(int type)",
-		"description": "Finds sprites whose sprite type matches the supplied type mask.",
-		"category": "Standard header",
-		"source": "export.lgc",
-		"external": false
-	},
-	{
 		"name": "GetSpriteScr",
 		"returnType": "int",
 		"params": [
@@ -4205,6 +3699,27 @@
 		"external": true
 	},
 	{
+		"name": "GetVid",
+		"returnType": "int",
+		"params": [
+			{
+				"name": "nvid",
+				"type": "int",
+				"optional": false
+			},
+			{
+				"name": "type",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "GetVid(int nvid, int type)",
+		"description": "Compatibility function alias for `GetVidData()` provided by `#define GetVid GetVidData` in `obsolete.lgc`.",
+		"category": "Standard header alias",
+		"source": "obsolete.lgc",
+		"external": false
+	},
+	{
 		"name": "GetVidData",
 		"returnType": "int",
 		"params": [
@@ -4285,16 +3800,6 @@
 		"description": "Completes the current match immediately and updates the victory record.",
 		"category": "Standard header",
 		"source": "menuend.lgc",
-		"external": false
-	},
-	{
-		"name": "initArrays",
-		"returnType": "void",
-		"params": [],
-		"signature": "initArrays()",
-		"description": "----------------------------------------------------------------------------",
-		"category": "Standard header",
-		"source": "trainstactfunctions.lgc",
 		"external": false
 	},
 	{
@@ -4380,23 +3885,6 @@
 		"category": "Standard header",
 		"source": "ai_functions.lgc",
 		"external": false
-	},
-	{
-		"name": "itoa",
-		"returnType": "string",
-		"params": [
-			{
-				"name": "val",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "itoa(int val)",
-		"description": "Converts an integer value to a string.",
-		"category": "Engine API",
-		"source": "export.lgc",
-		"id": 164,
-		"external": true
 	},
 	{
 		"name": "KillCreditsMenu",
@@ -4641,7 +4129,7 @@
 			}
 		],
 		"signature": "MenuAction(int nvid, int ndir, int action, int var1 = 0, int var2 = 0, int var3 = 0)",
-		"description": "Applies an action to matching menu objects. An `ndir` value of `999999` matches any direction.",
+		"description": "Applies an action to matching menu objects. The `ndir` direction angle is in the range 0 to 256; `999999` matches any direction.",
 		"category": "Engine API",
 		"source": "export.lgc",
 		"id": 106,
@@ -4678,7 +4166,7 @@
 			}
 		],
 		"signature": "MenuCreate(int nvid, int ndir, int x, int y, int z)",
-		"description": "Creates a menu object and returns its unique object identifier.",
+		"description": "Creates a menu object using a direction angle in the range 0 to 256 and returns its unique object identifier.",
 		"category": "Engine API",
 		"source": "export.lgc",
 		"id": 107,
@@ -4689,7 +4177,7 @@
 		"returnType": "int",
 		"params": [],
 		"signature": "MenuDir()",
-		"description": "Returns the direction value of the menu button that was pressed.",
+		"description": "Returns the direction angle of the menu button that was pressed, in the range 0 to 256.",
 		"category": "Standard header",
 		"source": "obsolete.lgc",
 		"external": false
@@ -4720,7 +4208,7 @@
 			}
 		],
 		"signature": "MenuFind(int nvid, int ndir)",
-		"description": "Finds a menu object by NVID and direction. An `ndir` value of `999999` matches any direction.",
+		"description": "Finds a menu object by NVID and direction. The `ndir` direction angle is in the range 0 to 256; `999999` matches any direction.",
 		"category": "Engine API",
 		"source": "export.lgc",
 		"id": 101,
@@ -4789,7 +4277,7 @@
 		"returnType": "int",
 		"params": [],
 		"signature": "MenuNDirUnderCursor()",
-		"description": "Returns the direction value of the menu button under the cursor.",
+		"description": "Returns the direction angle of the menu button under the cursor, in the range 0 to 256.",
 		"category": "Engine API",
 		"source": "export.lgc",
 		"id": 105,
@@ -5765,28 +5253,6 @@
 		"external": false
 	},
 	{
-		"name": "Printf",
-		"returnType": "unknown",
-		"params": [
-			{
-				"name": "format",
-				"type": "string",
-				"optional": false
-			},
-			{
-				"name": "int_or_string",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "Printf(string format, int int_or_string)",
-		"description": "Formats text using a single substitution value. The source describes this as a one-parameter variant of `sprintf`.",
-		"category": "Engine API",
-		"source": "export.lgc",
-		"id": 172,
-		"external": true
-	},
-	{
 		"name": "PrintFile",
 		"returnType": "int",
 		"params": [
@@ -5957,6 +5423,28 @@
 		"external": false
 	},
 	{
+		"name": "Printf",
+		"returnType": "unknown",
+		"params": [
+			{
+				"name": "format",
+				"type": "string",
+				"optional": false
+			},
+			{
+				"name": "int_or_string",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "Printf(string format, int int_or_string)",
+		"description": "Formats text using a single substitution value. The source describes this as a one-parameter variant of `sprintf`.",
+		"category": "Engine API",
+		"source": "export.lgc",
+		"id": 172,
+		"external": true
+	},
+	{
 		"name": "Quake",
 		"returnType": "void",
 		"params": [
@@ -6021,6 +5509,23 @@
 		"external": false
 	},
 	{
+		"name": "ReCalcGridZ",
+		"returnType": "unknown",
+		"params": [
+			{
+				"name": "unit",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "ReCalcGridZ(int unit)",
+		"description": "Recalculates the Z grid using the size of the supplied unit.",
+		"category": "Engine API",
+		"source": "export.lgc",
+		"id": 81,
+		"external": true
+	},
+	{
 		"name": "ReadScores",
 		"returnType": "void",
 		"params": [],
@@ -6039,23 +5544,6 @@
 		"category": "Standard header",
 		"source": "menuend.lgc",
 		"external": false
-	},
-	{
-		"name": "ReCalcGridZ",
-		"returnType": "unknown",
-		"params": [
-			{
-				"name": "unit",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "ReCalcGridZ(int unit)",
-		"description": "Recalculates the Z grid using the size of the supplied unit.",
-		"category": "Engine API",
-		"source": "export.lgc",
-		"id": 81,
-		"external": true
 	},
 	{
 		"name": "Receive",
@@ -6878,6 +6366,32 @@
 		"external": true
 	},
 	{
+		"name": "SetVid",
+		"returnType": "unknown",
+		"params": [
+			{
+				"name": "nvid",
+				"type": "int",
+				"optional": false
+			},
+			{
+				"name": "type",
+				"type": "int",
+				"optional": false
+			},
+			{
+				"name": "var",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "SetVid(int nvid, int type, int var)",
+		"description": "Compatibility function alias for `SetVidData()` provided by `#define SetVid SetVidData` in `obsolete.lgc`.",
+		"category": "Standard header alias",
+		"source": "obsolete.lgc",
+		"external": false
+	},
+	{
 		"name": "SetVidData",
 		"returnType": "unknown",
 		"params": [
@@ -6920,7 +6434,7 @@
 			}
 		],
 		"signature": "SetWind(int wind, int direct)",
-		"description": "Sets the wind value in the game engine.",
+		"description": "Sets the wind value in the game engine. The `direct` direction angle must be in the range 0 to 256.",
 		"category": "Engine API",
 		"source": "export.lgc",
 		"id": 141,
@@ -6942,7 +6456,7 @@
 			}
 		],
 		"signature": "SetWindEx(int w_speed, int w_dir)",
-		"description": "Sets wind speed and direction using the extended environment helper.",
+		"description": "Sets wind speed and direction using the extended environment helper. The `w_dir` direction angle must be in the range 0 to 256.",
 		"category": "Standard header",
 		"source": "environmenttact.lgc",
 		"external": false
@@ -7204,23 +6718,6 @@
 		"external": false
 	},
 	{
-		"name": "strlen",
-		"returnType": "int",
-		"params": [
-			{
-				"name": "str",
-				"type": "string",
-				"optional": false
-			}
-		],
-		"signature": "strlen(string str)",
-		"description": "Returns the length of a string.",
-		"category": "Engine API",
-		"source": "export.lgc",
-		"id": 159,
-		"external": true
-	},
-	{
 		"name": "Time1In100",
 		"returnType": "int",
 		"params": [],
@@ -7238,16 +6735,6 @@
 		"description": "Returns the periodic timing pulse used by the day/night cycle at the 1-in-50 interval.",
 		"category": "Standard header",
 		"source": "basefunctions.lgc",
-		"external": false
-	},
-	{
-		"name": "Tornado",
-		"returnType": "void",
-		"params": [],
-		"signature": "Tornado()",
-		"description": "Updates or spawns the standard tornado effect.",
-		"category": "Standard header",
-		"source": "civil.lgc",
 		"external": false
 	},
 	{
@@ -7291,19 +6778,13 @@
 		"external": true
 	},
 	{
-		"name": "train_print",
+		"name": "Tornado",
 		"returnType": "void",
-		"params": [
-			{
-				"name": "train",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "train_print(int train)",
-		"description": "Prints debug information about the supplied train and its composition.",
+		"params": [],
+		"signature": "Tornado()",
+		"description": "Updates or spawns the standard tornado effect.",
 		"category": "Standard header",
-		"source": "trainstactfunctions.lgc",
+		"source": "civil.lgc",
 		"external": false
 	},
 	{
@@ -7557,16 +7038,6 @@
 		"external": false
 	},
 	{
-		"name": "TrainsTact",
-		"returnType": "void",
-		"params": [],
-		"signature": "TrainsTact()",
-		"description": "Runs the train-tactics update routine.",
-		"category": "Standard header",
-		"source": "trainstact.lgc",
-		"external": false
-	},
-	{
 		"name": "TrainWeaponRadius",
 		"returnType": "int",
 		"params": [
@@ -7580,6 +7051,16 @@
 		"description": "Returns the maximum weapon battle radius among engines in the train.",
 		"category": "Standard header",
 		"source": "trainstactfunctions.lgc",
+		"external": false
+	},
+	{
+		"name": "TrainsTact",
+		"returnType": "void",
+		"params": [],
+		"signature": "TrainsTact()",
+		"description": "Runs the train-tactics update routine.",
+		"category": "Standard header",
+		"source": "trainstact.lgc",
 		"external": false
 	},
 	{
@@ -7687,22 +7168,6 @@
 		"external": false
 	},
 	{
-		"name": "weels_death",
-		"returnType": "void",
-		"params": [
-			{
-				"name": "unit",
-				"type": "int",
-				"optional": false
-			}
-		],
-		"signature": "weels_death(int unit)",
-		"description": "Handles the death event for the corresponding wheel unit.",
-		"category": "Standard header",
-		"source": "ai_default_event.lgc",
-		"external": false
-	},
-	{
 		"name": "Win",
 		"returnType": "void",
 		"params": [],
@@ -7711,6 +7176,555 @@
 		"category": "Standard header",
 		"source": "menuend.lgc",
 		"external": false
+	},
+	{
+		"name": "ai_change_task",
+		"returnType": "void",
+		"params": [
+			{
+				"name": "train",
+				"type": "int",
+				"optional": false
+			},
+			{
+				"name": "new_task",
+				"type": "int",
+				"optional": false
+			},
+			{
+				"name": "options",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "ai_change_task(int train, int new_task, int options)",
+		"description": "Changes the recorded task of an AI train and resets its task timers, behaviour state and target according to the supplied task-change option flags.",
+		"category": "Standard header",
+		"source": "trainstactfunctions.lgc",
+		"external": false
+	},
+	{
+		"name": "ai_train_check",
+		"returnType": "void",
+		"params": [],
+		"signature": "ai_train_check()",
+		"description": "Runs the standard AI train-maintenance checks and updates the train task state.",
+		"category": "Standard header",
+		"source": "trainstactfunctions.lgc",
+		"external": false
+	},
+	{
+		"name": "ai_train_check_type",
+		"returnType": "int",
+		"params": [
+			{
+				"name": "num",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "ai_train_check_type(int num)",
+		"description": "Checks the train formation against the requested train type code.",
+		"category": "Standard header",
+		"source": "trainstactfunctions.lgc",
+		"external": false
+	},
+	{
+		"name": "ai_train_create_help",
+		"returnType": "void",
+		"params": [],
+		"signature": "ai_train_create_help()",
+		"description": "Creates a helper AI train when the standard AI logic detects that its current force needs reinforcement.",
+		"category": "Standard header",
+		"source": "trainstactfunctions.lgc",
+		"external": false
+	},
+	{
+		"name": "ai_train_need_help",
+		"returnType": "unknown",
+		"params": [],
+		"signature": "ai_train_need_help()",
+		"description": "Returns whether the AI train system has reached the configured point at which it needs additional support.",
+		"category": "Standard header",
+		"source": "trainstactfunctions.lgc",
+		"external": false
+	},
+	{
+		"name": "arr_cpp",
+		"returnType": "void",
+		"params": [
+			{
+				"name": "a1",
+				"type": "int",
+				"optional": false,
+				"acceptsArray": true,
+				"isArray": false,
+				"isPointer": true
+			},
+			{
+				"name": "a2",
+				"type": "int",
+				"optional": false,
+				"acceptsArray": true,
+				"isArray": false,
+				"isPointer": true
+			}
+		],
+		"signature": "arr_cpp(int *a1, int *a2)",
+		"description": "Copies train-composition values from one integer array argument into another. Both parameters explicitly accept arrays.",
+		"category": "Standard header",
+		"source": "trainstactfunctions.lgc",
+		"external": false
+	},
+	{
+		"name": "arr_gettype",
+		"returnType": "void",
+		"params": [
+			{
+				"name": "train",
+				"type": "int",
+				"optional": false,
+				"acceptsArray": true,
+				"isArray": false,
+				"isPointer": true
+			},
+			{
+				"name": "traintype",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "arr_gettype(int *train, int traintype)",
+		"description": "Expands a train-formation type code into its unit-NVID composition array and writes it into the supplied array.",
+		"category": "Standard header",
+		"source": "trainstactfunctions.lgc",
+		"external": false
+	},
+	{
+		"name": "bear",
+		"returnType": "void",
+		"params": [
+			{
+				"name": "unit",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "bear(int unit)",
+		"description": "Handles the white bear that emerges from the water.",
+		"category": "Standard header",
+		"source": "ai_default_event.lgc",
+		"external": false
+	},
+	{
+		"name": "charat",
+		"returnType": "char",
+		"params": [
+			{
+				"name": "str",
+				"type": "string",
+				"optional": false
+			},
+			{
+				"name": "index",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "charat(string str, int index)",
+		"description": "Returns the character at the requested string index.",
+		"category": "Engine API",
+		"source": "export.lgc",
+		"id": 153,
+		"external": true
+	},
+	{
+		"name": "dBuildingCapture",
+		"returnType": "void",
+		"params": [
+			{
+				"name": "building",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "dBuildingCapture(int building)",
+		"description": "Default building-capture handler for a captured building.",
+		"category": "Standard header",
+		"source": "ai_default_event_inherit.lgc",
+		"external": false
+	},
+	{
+		"name": "dDepoAttacked",
+		"returnType": "void",
+		"params": [
+			{
+				"name": "depo",
+				"type": "int",
+				"optional": false
+			},
+			{
+				"name": "enemy",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "dDepoAttacked(int depo, int enemy)",
+		"description": "Default depot event callback invoked when a depot is attacked.",
+		"category": "Standard header",
+		"source": "ai_default_event_inherit.lgc",
+		"external": false
+	},
+	{
+		"name": "dDepoBirth",
+		"returnType": "void",
+		"params": [
+			{
+				"name": "depo",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "dDepoBirth(int depo)",
+		"description": "Default depot event callback invoked when a depot is created or restored.",
+		"category": "Standard header",
+		"source": "ai_default_event_inherit.lgc",
+		"external": false
+	},
+	{
+		"name": "dDepoDestroy",
+		"returnType": "void",
+		"params": [
+			{
+				"name": "depo",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "dDepoDestroy(int depo)",
+		"description": "Default depot event callback invoked when a depot is destroyed.",
+		"category": "Standard header",
+		"source": "ai_default_event_inherit.lgc",
+		"external": false
+	},
+	{
+		"name": "dDepoFree",
+		"returnType": "void",
+		"params": [
+			{
+				"name": "depo",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "dDepoFree(int depo)",
+		"description": "Default depot event callback invoked when a depot becomes idle.",
+		"category": "Standard header",
+		"source": "ai_default_event_inherit.lgc",
+		"external": false
+	},
+	{
+		"name": "dEnemyLinked",
+		"returnType": "void",
+		"params": [
+			{
+				"name": "train",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "dEnemyLinked(int train)",
+		"description": "Default event handler invoked when an enemy train becomes linked.",
+		"category": "Standard header",
+		"source": "ai_default_event_inherit.lgc",
+		"external": false
+	},
+	{
+		"name": "dMasterDestroy",
+		"returnType": "void",
+		"params": [
+			{
+				"name": "master",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "dMasterDestroy(int master)",
+		"description": "Default workshop event callback invoked when a workshop is destroyed.",
+		"category": "Standard header",
+		"source": "ai_default_event_inherit.lgc",
+		"external": false
+	},
+	{
+		"name": "dMineBlast",
+		"returnType": "void",
+		"params": [
+			{
+				"name": "mine",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "dMineBlast(int mine)",
+		"description": "Default mine event callback invoked when a mine detonates.",
+		"category": "Standard header",
+		"source": "ai_default_event_inherit.lgc",
+		"external": false
+	},
+	{
+		"name": "dMineRemove",
+		"returnType": "void",
+		"params": [
+			{
+				"name": "mine",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "dMineRemove(int mine)",
+		"description": "Default mine event callback invoked when a mine is disarmed or removed.",
+		"category": "Standard header",
+		"source": "ai_default_event_inherit.lgc",
+		"external": false
+	},
+	{
+		"name": "dTrainArrive",
+		"returnType": "void",
+		"params": [
+			{
+				"name": "train",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "dTrainArrive(int train)",
+		"description": "Default train event callback invoked when a train reaches its destination.",
+		"category": "Standard header",
+		"source": "ai_default_event_inherit.lgc",
+		"external": false
+	},
+	{
+		"name": "dTrainAttacked",
+		"returnType": "void",
+		"params": [
+			{
+				"name": "train",
+				"type": "int",
+				"optional": false
+			},
+			{
+				"name": "enemy",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "dTrainAttacked(int train, int enemy)",
+		"description": "Default train event callback invoked when a train is attacked.",
+		"category": "Standard header",
+		"source": "ai_default_event_inherit.lgc",
+		"external": false
+	},
+	{
+		"name": "dTrainCreated",
+		"returnType": "void",
+		"params": [
+			{
+				"name": "train",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "dTrainCreated(int train)",
+		"description": "Default train event callback invoked immediately after a train is created.",
+		"category": "Standard header",
+		"source": "ai_default_event_inherit.lgc",
+		"external": false
+	},
+	{
+		"name": "dTrainDamage",
+		"returnType": "void",
+		"params": [
+			{
+				"name": "train",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "dTrainDamage(int train)",
+		"description": "Default train event callback invoked when the train is critically damaged.",
+		"category": "Standard header",
+		"source": "ai_default_event_inherit.lgc",
+		"external": false
+	},
+	{
+		"name": "dTrainDestroy",
+		"returnType": "void",
+		"params": [
+			{
+				"name": "train",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "dTrainDestroy(int train)",
+		"description": "Default train event callback invoked when a train is completely destroyed.",
+		"category": "Standard header",
+		"source": "ai_default_event_inherit.lgc",
+		"external": false
+	},
+	{
+		"name": "dTrainDestroyPower",
+		"returnType": "void",
+		"params": [
+			{
+				"name": "train",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "dTrainDestroyPower(int train)",
+		"description": "Default train event handler invoked when the train loses its power source.",
+		"category": "Standard header",
+		"source": "ai_default_event_inherit.lgc",
+		"external": false
+	},
+	{
+		"name": "dTrainNotAmmo",
+		"returnType": "void",
+		"params": [
+			{
+				"name": "train",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "dTrainNotAmmo(int train)",
+		"description": "Default train event callback invoked when the train has less than ten percent ammunition remaining.",
+		"category": "Standard header",
+		"source": "ai_default_event_inherit.lgc",
+		"external": false
+	},
+	{
+		"name": "dTrainNotPower",
+		"returnType": "void",
+		"params": [
+			{
+				"name": "train",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "dTrainNotPower(int train)",
+		"description": "Default train event handler invoked when the train has no power.",
+		"category": "Standard header",
+		"source": "ai_default_event_inherit.lgc",
+		"external": false
+	},
+	{
+		"name": "dTrainSplit",
+		"returnType": "void",
+		"params": [
+			{
+				"name": "train1",
+				"type": "int",
+				"optional": false
+			},
+			{
+				"name": "train2",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "dTrainSplit(int train1, int train2)",
+		"description": "Default train event callback invoked when a train is split into separate parts.",
+		"category": "Standard header",
+		"source": "ai_default_event_inherit.lgc",
+		"external": false
+	},
+	{
+		"name": "dUnitCreated",
+		"returnType": "void",
+		"params": [
+			{
+				"name": "unit",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "dUnitCreated(int unit)",
+		"description": "Default event handler invoked when a unit is created.",
+		"category": "Standard header",
+		"source": "ai_default_event_inherit.lgc",
+		"external": false
+	},
+	{
+		"name": "dUnitDestroy",
+		"returnType": "void",
+		"params": [
+			{
+				"name": "unit",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "dUnitDestroy(int unit)",
+		"description": "Default event handler invoked when a unit is destroyed.",
+		"category": "Standard header",
+		"source": "ai_default_event_inherit.lgc",
+		"external": false
+	},
+	{
+		"name": "engine_death",
+		"returnType": "void",
+		"params": [
+			{
+				"name": "unit",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "engine_death(int unit)",
+		"description": "Handles the death of an engine unit in the standard AI event system.",
+		"category": "Standard header",
+		"source": "ai_default_event.lgc",
+		"external": false
+	},
+	{
+		"name": "find_num",
+		"returnType": "unknown",
+		"params": [],
+		"signature": "find_num()",
+		"description": "Finds an available free index for train-tactics bookkeeping.",
+		"category": "Standard header",
+		"source": "trainstactfunctions.lgc",
+		"external": false
+	},
+	{
+		"name": "initArrays",
+		"returnType": "void",
+		"params": [],
+		"signature": "initArrays()",
+		"description": "----------------------------------------------------------------------------",
+		"category": "Standard header",
+		"source": "trainstactfunctions.lgc",
+		"external": false
+	},
+	{
+		"name": "itoa",
+		"returnType": "string",
+		"params": [
+			{
+				"name": "val",
+				"type": "int",
+				"optional": false
+			}
+		],
+		"signature": "itoa(int val)",
+		"description": "Converts an integer value to a string.",
+		"category": "Engine API",
+		"source": "export.lgc",
+		"id": 164,
+		"external": true
 	},
 	{
 		"name": "sprintf",
@@ -7734,50 +7748,52 @@
 		"external": false
 	},
 	{
-		"name": "GetVid",
+		"name": "strlen",
 		"returnType": "int",
 		"params": [
 			{
-				"name": "nvid",
-				"type": "int",
+				"name": "str",
+				"type": "string",
 				"optional": false
-			},
+			}
+		],
+		"signature": "strlen(string str)",
+		"description": "Returns the length of a string.",
+		"category": "Engine API",
+		"source": "export.lgc",
+		"id": 159,
+		"external": true
+	},
+	{
+		"name": "train_print",
+		"returnType": "void",
+		"params": [
 			{
-				"name": "type",
+				"name": "train",
 				"type": "int",
 				"optional": false
 			}
 		],
-		"signature": "GetVid(int nvid, int type)",
-		"description": "Compatibility function alias for `GetVidData()` provided by `#define GetVid GetVidData` in `obsolete.lgc`.",
-		"category": "Standard header alias",
-		"source": "obsolete.lgc",
+		"signature": "train_print(int train)",
+		"description": "Prints debug information about the supplied train and its composition.",
+		"category": "Standard header",
+		"source": "trainstactfunctions.lgc",
 		"external": false
 	},
 	{
-		"name": "SetVid",
-		"returnType": "unknown",
+		"name": "weels_death",
+		"returnType": "void",
 		"params": [
 			{
-				"name": "nvid",
-				"type": "int",
-				"optional": false
-			},
-			{
-				"name": "type",
-				"type": "int",
-				"optional": false
-			},
-			{
-				"name": "var",
+				"name": "unit",
 				"type": "int",
 				"optional": false
 			}
 		],
-		"signature": "SetVid(int nvid, int type, int var)",
-		"description": "Compatibility function alias for `SetVidData()` provided by `#define SetVid SetVidData` in `obsolete.lgc`.",
-		"category": "Standard header alias",
-		"source": "obsolete.lgc",
+		"signature": "weels_death(int unit)",
+		"description": "Handles the death event for the corresponding wheel unit.",
+		"category": "Standard header",
+		"source": "ai_default_event.lgc",
 		"external": false
 	}
 ]

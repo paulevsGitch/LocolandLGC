@@ -13,6 +13,19 @@ const { isAlwaysAvailableSource, normalizeLgcSource } = require("./header-symbol
 const { parseIncludeDirectives, isFunctionSourceIncluded } = require("./analyzer");
 
 /**
+ * Converts a UTF-16 source offset into a zero-based line and character position.
+ * @param {string} sourceText Complete source text.
+ * @param {number} offset Source offset.
+ * @returns {{line:number,character:number}} VS Code-compatible source position.
+ */
+function sourcePositionAt(sourceText, offset) {
+	const before = sourceText.slice(0, Math.max(0, offset));
+	const line = (before.match(/\n/g) || []).length;
+	const lineStart = before.lastIndexOf("\n") + 1;
+	return { line, character: before.length - lineStart };
+}
+
+/**
  * Resolves a file path using case-insensitive path segments, matching Windows game installs.
  * This also lets tests and tools inspect archives extracted on case-sensitive file systems.
  * @param {string} candidate Candidate absolute or relative file path.
@@ -220,6 +233,12 @@ class WorkspaceIndex {
 		/** @type {Map<string, import("./models").LgcConstant[]>} */
 		this.workspaceConstantEntries = new Map();
 		this.workspaceVariableEntries = new Map();
+		/** @type {Map<string, {parsed:import("./models").ParsedSource,uri:*,text:string}>} */
+		this.workspaceFileRecords = new Map();
+		/** @type {Map<string, Array<{sourcePath:string,offset:number}>>} */
+		this.workspaceIncludeParents = new Map();
+		/** @type {Map<string, Array<{targetPath:string,offset:number,path:string}>>} */
+		this.workspaceIncludeGraph = new Map();
 		this.version = 0;
 		this.engineFunctionNames = new Set(functionCatalog.map(item => item.name));
 		this.refreshPromise = undefined;
@@ -243,6 +262,110 @@ class WorkspaceIndex {
 	}
 
 	/**
+	 * Collects every macro exported by a file and its included files, in preprocessor order.
+	 * This helper deliberately does not inherit definitions from files which include the target.
+	 * @param {string} sourcePath Canonical, lower-case path of the file to inspect.
+	 * @param {Set<string>} [visited] Canonical paths already traversed in the current include branch.
+	 * @returns {Map<string, import("./models").LgcConstant>} Definitions exported by the file.
+	 */
+	collectFileDefines(sourcePath, visited = new Set()) {
+		const canonicalPath = path.resolve(sourcePath).toLowerCase();
+		if (visited.has(canonicalPath)) return new Map();
+		const record = this.workspaceFileRecords.get(canonicalPath);
+		if (!record) return new Map();
+		const nextVisited = new Set(visited);
+		nextVisited.add(canonicalPath);
+		const events = [];
+		for (const include of this.workspaceIncludeGraph.get(canonicalPath) || []) {
+			events.push({ type: "include", offset: include.offset, targetPath: include.targetPath });
+		}
+		for (const [name, constant] of record.parsed.constants) {
+			const offset = constant.definitionOffset ?? constant.nameToken?.start;
+			if (Number.isFinite(offset)) events.push({ type: "define", offset, name, constant });
+		}
+		events.sort((left, right) => left.offset - right.offset);
+		const result = new Map();
+		for (const event of events) {
+			if (event.type === "include") {
+				for (const [name, constant] of this.collectFileDefines(event.targetPath, nextVisited)) {
+					result.set(name, constant);
+				}
+			} else {
+				result.set(event.name, event.constant);
+			}
+		}
+		return result;
+	}
+
+	/**
+	 * Builds the macro environment visible in a file immediately before a given include.
+	 * Definitions inherited from ancestor scripts are applied first, followed by earlier
+	 * includes and then local definitions, so nearer definitions correctly override parents.
+	 * @param {string} sourcePath Canonical, lower-case path of the file to inspect.
+	 * @param {number} limit Source offset; only directives and definitions before it are visible.
+	 * @param {Set<string>} [visited] Canonical paths already traversed in the current ancestry branch.
+	 * @returns {Map<string, import("./models").LgcConstant>} Macro environment at the requested offset.
+	 */
+	collectDefinesBefore(sourcePath, limit, visited = new Set()) {
+		const canonicalPath = path.resolve(sourcePath).toLowerCase();
+		if (visited.has(canonicalPath)) return new Map();
+		const record = this.workspaceFileRecords.get(canonicalPath);
+		if (!record) return new Map();
+		const nextVisited = new Set(visited);
+		nextVisited.add(canonicalPath);
+		const result = new Map();
+
+		for (const parent of this.workspaceIncludeParents.get(canonicalPath) || []) {
+			const inherited = this.collectDefinesBefore(parent.sourcePath, parent.offset, nextVisited);
+			for (const [name, constant] of inherited) {
+				if (!result.has(name)) result.set(name, constant);
+			}
+		}
+
+		const events = [];
+		for (const include of this.workspaceIncludeGraph.get(canonicalPath) || []) {
+			events.push({ type: "include", offset: include.offset, targetPath: include.targetPath });
+		}
+		for (const [name, constant] of record.parsed.constants) {
+			const offset = constant.definitionOffset ?? constant.nameToken?.start;
+			if (Number.isFinite(offset)) events.push({ type: "define", offset, name, constant });
+		}
+		events.sort((left, right) => left.offset - right.offset);
+		for (const event of events) {
+			if (event.offset >= limit) break;
+			if (event.type === "include") {
+				for (const [name, constant] of this.collectFileDefines(event.targetPath, nextVisited)) {
+					result.set(name, constant);
+				}
+			} else {
+				result.set(event.name, event.constant);
+			}
+		}
+		return result;
+	}
+
+	/**
+	 * Returns macros inherited by a script from files which include it.
+	 * A child script receives definitions declared in each parent before the include directive,
+	 * including definitions brought into that parent by earlier or nested includes.
+	 * @param {{fsPath?:string,path?:string}|{toString():string}} uri URI of the child script.
+	 * @returns {Map<string, import("./models").LgcConstant>} Definitions visible at the child's entry point.
+	 */
+	getInheritedDefines(uri) {
+		const filePath = uri && (uri.fsPath || uri.path);
+		if (!filePath) return new Map();
+		const canonicalPath = path.resolve(filePath).toLowerCase();
+		const result = new Map();
+		for (const parent of this.workspaceIncludeParents.get(canonicalPath) || []) {
+			const inherited = this.collectDefinesBefore(parent.sourcePath, parent.offset, new Set([canonicalPath]));
+			for (const [name, constant] of inherited) {
+				if (!result.has(name)) result.set(name, constant);
+			}
+		}
+		return result;
+	}
+
+	/**
 	 * Rebuilds indexes from workspace `.lgc` files; open unsaved files use in-memory contents.
 	 * Only declarations in the root lexical scope are indexed as global variables.
 	 * @returns {Promise<void>} Resolves after all readable workspace files have been indexed.
@@ -261,6 +384,9 @@ class WorkspaceIndex {
 			/** @type {Map<string, import("./models").LgcConstant[]>} */
 			const nextConstantEntries = new Map();
 			const nextVariableEntries = new Map();
+			const nextFileRecords = new Map();
+			const nextIncludeParents = new Map();
+			const nextIncludeGraph = new Map();
 			const workspaceFolders = this.vscode.workspace.workspaceFolders || [];
 			const openDocuments = (this.vscode.workspace.textDocuments || [])
 				.filter(document => !document.languageId || document.languageId === "lgc");
@@ -295,6 +421,26 @@ class WorkspaceIndex {
 					const source = String(item.source || this.vscode.workspace.asRelativePath(uri, false) || filePath || uri.toString())
 						.replace(/\\/g, "/").replace(/^\.\//, "");
 					const parsed = this.parseDocument(text, uri, () => source);
+					nextFileRecords.set(canonicalPath, { parsed, uri, text });
+
+					const includeEdges = [];
+					if (filePath) {
+						for (const include of parseIncludeDirectives(text)) {
+							const includedPath = resolveIncludedFilePath(filePath, include.path, workspaceFolders);
+							if (!includedPath) continue;
+							const includedCanonicalPath = path.resolve(includedPath).toLowerCase();
+							includeEdges.push({ targetPath: includedCanonicalPath, offset: include.offset, path: include.path });
+							if (!nextIncludeParents.has(includedCanonicalPath)) nextIncludeParents.set(includedCanonicalPath, []);
+							nextIncludeParents.get(includedCanonicalPath).push({ sourcePath: canonicalPath, offset: include.offset });
+							if (queuedPaths.has(includedCanonicalPath) || visitedPaths.has(includedCanonicalPath)) continue;
+							queuedPaths.add(includedCanonicalPath);
+							const includeUri = this.vscode.Uri && typeof this.vscode.Uri.file === "function"
+								? this.vscode.Uri.file(includedPath)
+								: { fsPath: includedPath, toString: () => `file://${includedPath.replace(/\\/g, "/")}` };
+							queue.push({ uri: includeUri, source: include.path });
+						}
+					}
+					nextIncludeGraph.set(canonicalPath, includeEdges);
 
 					for (const fn of parsed.functions) {
 						const isBundledExternal = fn.external && this.engineFunctionNames.has(fn.name);
@@ -305,6 +451,8 @@ class WorkspaceIndex {
 					}
 
 					for (const [name, constant] of parsed.constants) {
+						constant.uri = uri;
+						constant.position = sourcePositionAt(text, constant.definitionOffset ?? constant.nameToken?.start ?? 0);
 						if (!nextConstantEntries.has(name)) nextConstantEntries.set(name, []);
 						nextConstantEntries.get(name).push(constant);
 						nextConstants.set(name, constant);
@@ -320,26 +468,13 @@ class WorkspaceIndex {
 								isArray: declaration.isArray,
 								description: declaration.description || "",
 								source,
+								uri,
+								position: sourcePositionAt(text, declaration.token.start),
 								declaration
 							});
 						}
 					}
 
-					// Resolve the complete include closure from the physical source path. This includes
-					// libraries in a game root above the opened level folder, even when findFiles cannot see them.
-					if (filePath) {
-						for (const include of parseIncludeDirectives(text)) {
-							const includedPath = resolveIncludedFilePath(filePath, include.path, workspaceFolders);
-							if (!includedPath) continue;
-							const key = path.resolve(includedPath).toLowerCase();
-							if (queuedPaths.has(key) || visitedPaths.has(key)) continue;
-							queuedPaths.add(key);
-							const includeUri = this.vscode.Uri && typeof this.vscode.Uri.file === "function"
-								? this.vscode.Uri.file(includedPath)
-								: { fsPath: includedPath, toString: () => `file://${includedPath.replace(/\\/g, "/")}` };
-							queue.push({ uri: includeUri, source: include.path });
-						}
-					}
 				} catch (_error) {
 					// A single unreadable or malformed source file must not prevent other files indexing.
 				}
@@ -350,6 +485,9 @@ class WorkspaceIndex {
 			this.workspaceConstants = nextConstants;
 			this.workspaceConstantEntries = nextConstantEntries;
 			this.workspaceVariableEntries = nextVariableEntries;
+			this.workspaceFileRecords = nextFileRecords;
+			this.workspaceIncludeParents = nextIncludeParents;
+			this.workspaceIncludeGraph = nextIncludeGraph;
 			this.version++;
 		})().finally(() => { this.refreshPromise = undefined; });
 		return this.refreshPromise;

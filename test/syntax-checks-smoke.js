@@ -6,7 +6,8 @@ const {
 	findMissingSemicolonTokens,
 	findForLoopSeparatorErrors,
 	findRepeatedAssignmentTokens,
-	findDuplicateDeclarationTokens
+	findDuplicateDeclarationTokens,
+	findUnsupportedContinueTokens
 } = require("../src/syntax-checks");
 const { tokenize } = require("../src/lexer");
 const { parseSyntax } = require("../src/parser");
@@ -489,3 +490,16 @@ assert.strictEqual(detachedDescriptions.variables.get("detachedVariable")[0].des
 	"a blank line must terminate a declaration's leading comment block");
 assert.strictEqual(detachedDescriptions.variables.get("anotherVariable")[0].description, "",
 	"a non-comment declaration must terminate the preceding comment block");
+
+const continueSource = [
+	"#define CONTINUE_TEXT continue",
+	"void Test() {",
+	"\t// continue;",
+	'\tstring text = "continue";',
+	"\tcontinue;",
+	"}"
+].join("\n");
+const unsupportedContinue = findUnsupportedContinueTokens(tokenize(continueSource), continueSource);
+assert.strictEqual(unsupportedContinue.length, 1,
+	"continue must be rejected in executable code but ignored in comments, strings and preprocessor directives");
+assert.strictEqual(unsupportedContinue[0].value, "continue");

@@ -208,6 +208,58 @@ function normalizeOptions(options = {}) {
 }
 
 /**
+ * Finds brace initializers and determines whether they should stay on one line or wrap
+ * after each group of twenty top-level elements.
+ * @param {Array<{value:string,kind:string}>} tokens Formatter token stream.
+ * @returns {{layouts:Map<number,{closeIndex:number,inline:boolean,elementCount:number}>,lineBreakCommas:Set<number>}} Array initializer layout metadata.
+ */
+function findArrayInitializerLayouts(tokens) {
+	const layouts = new Map();
+	const lineBreakCommas = new Set();
+	for (let openIndex = 1; openIndex < tokens.length; openIndex++) {
+		if (tokens[openIndex].value !== "{" || tokens[openIndex - 1].value !== "=") continue;
+		let parenDepth = 0;
+		let bracketDepth = 0;
+		let braceDepth = 0;
+		let closeIndex = -1;
+		const commas = [];
+		for (let cursor = openIndex + 1; cursor < tokens.length; cursor++) {
+			const value = tokens[cursor].value;
+			if (value === "(") parenDepth++;
+			else if (value === ")") parenDepth = Math.max(0, parenDepth - 1);
+			else if (value === "[") bracketDepth++;
+			else if (value === "]") bracketDepth = Math.max(0, bracketDepth - 1);
+			else if (value === "{") braceDepth++;
+			else if (value === "}") {
+				if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+					closeIndex = cursor;
+					break;
+				}
+				braceDepth = Math.max(0, braceDepth - 1);
+			} else if (value === "," && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
+				commas.push(cursor);
+			}
+		}
+		if (closeIndex < 0) continue;
+		const trailingComma = tokens[closeIndex - 1]?.value === ",";
+		const elementCount = closeIndex === openIndex + 1 ? 0 : commas.length + (trailingComma ? 0 : 1);
+		const containsComment = tokens.slice(openIndex + 1, closeIndex)
+			.some(token => token.kind === "lineComment" || token.kind === "blockComment");
+		const inline = elementCount < 50 && !containsComment;
+		layouts.set(openIndex, { closeIndex, inline, elementCount });
+		if (inline || elementCount <= 0) continue;
+		for (let commaIndex = 0; commaIndex < commas.length; commaIndex++) {
+			const isTrailingComma = trailingComma && commaIndex === commas.length - 1;
+			const completedElements = commaIndex + 1;
+			if (!isTrailingComma && completedElements % 20 === 0 && completedElements < elementCount) {
+				lineBreakCommas.add(commas[commaIndex]);
+			}
+		}
+	}
+	return { layouts, lineBreakCommas };
+}
+
+/**
  * Formats LGC source without reordering tokens or changing literal/comment contents.
  * The original newline convention is preserved; this is not a compiler or semantic refactorer.
  * @param {string} source LGC source text.
@@ -221,6 +273,7 @@ function formatLgcText(source, rawOptions = {}) {
 	const eol = eolMatch ? eolMatch[0] : "\n";
 	const tokens = scanTokens(source);
 	if (tokens.length === 0) return options.insertFinalNewline ? eol : "";
+	const arrayLayouts = findArrayInitializerLayouts(tokens);
 
 	const unit = options.indentStyle === "tabs" ? "\t" : " ".repeat(options.indentSize);
 	let output = "";
@@ -317,7 +370,7 @@ function formatLgcText(source, rawOptions = {}) {
 		const token = tokens[index];
 		const value = token.value;
 		const next = tokens[index + 1];
-		preserveBlankLines(token);
+		if (!braceContexts.some(frame => frame.isArrayInitializer)) preserveBlankLines(token);
 
 		if (token.kind === "preprocessor") {
 			if (!atLineStart()) newline();
@@ -347,6 +400,22 @@ function formatLgcText(source, rawOptions = {}) {
 		}
 
 		if (value === "{") {
+			const arrayLayout = arrayLayouts.layouts.get(index);
+			if (arrayLayout) {
+				if (previous && !atLineStart()) space();
+				write("{");
+				braceContexts.push({ isSwitch: false, caseBodyExtraIndent: false, isArrayInitializer: true, isInlineArray: arrayLayout.inline });
+				if (arrayLayout.inline) {
+					if (next && next.value !== "}") space();
+				} else {
+					indent++;
+					newline();
+				}
+				lastClosedParenContext = null;
+				previous = token;
+				lastWasTopLevelClose = false;
+				continue;
+			}
 			const isEmpty = options.keepEmptyBlocksSingleLine && next && next.value === "}";
 			if (isEmpty) {
 				if (options.braceStyle === "nextLine") {
@@ -379,8 +448,15 @@ function formatLgcText(source, rawOptions = {}) {
 		}
 
 		if (value === "}") {
-			if (previous && previous.value !== "{" && !atLineStart()) newline();
 			const closingBraceContext = braceContexts.pop();
+			if (closingBraceContext && closingBraceContext.isInlineArray) {
+				if (previous && previous.value !== "{" && !atLineStart()) space();
+				write("}");
+				previous = token;
+				lastWasTopLevelClose = false;
+				continue;
+			}
+			if (previous && previous.value !== "{" && !atLineStart()) newline();
 			if (closingBraceContext && closingBraceContext.isSwitch && closingBraceContext.caseBodyExtraIndent) {
 				indent = Math.max(0, indent - 1);
 			}
@@ -458,7 +534,8 @@ function formatLgcText(source, rawOptions = {}) {
 
 		if (value === ",") {
 			write(",");
-			if (options.spaceAfterComma && next && ![")", "]", "}"].includes(next.value)) space();
+			if (arrayLayouts.lineBreakCommas.has(index)) newline();
+			else if (options.spaceAfterComma && next && ![")", "]", "}"].includes(next.value)) space();
 			previous = token;
 			lastWasTopLevelClose = false;
 			continue;
