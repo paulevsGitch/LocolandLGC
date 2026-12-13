@@ -484,13 +484,14 @@ function parseVariableDeclarator(part, type, scope, visibleFrom, declarationOffs
 	const isArray = arrayOpenIndex >= 0;
 	let arraySizeSpecified = false;
 	let arraySize = null;
+	let arraySizeTokens = [];
 	if (isArray) {
 		const arrayCloseIndex = beforeInitializer.findIndex((item, itemIndex) => itemIndex > arrayOpenIndex && item.value === "]");
 		arraySizeSpecified = arrayCloseIndex > arrayOpenIndex + 1;
-		const sizeTokens = arrayCloseIndex > arrayOpenIndex
+		arraySizeTokens = arrayCloseIndex > arrayOpenIndex
 			? beforeInitializer.slice(arrayOpenIndex + 1, arrayCloseIndex) : [];
-		if (sizeTokens.length === 1 && sizeTokens[0].type === "number") {
-			const parsedSize = Number(sizeTokens[0].value);
+		if (arraySizeTokens.length === 1 && arraySizeTokens[0].type === "number") {
+			const parsedSize = Number(arraySizeTokens[0].value);
 			if (Number.isSafeInteger(parsedSize) && parsedSize >= 0) arraySize = parsedSize;
 		}
 	}
@@ -508,6 +509,7 @@ function parseVariableDeclarator(part, type, scope, visibleFrom, declarationOffs
 		isArray,
 		arraySizeSpecified,
 		arraySize,
+		arraySizeTokens,
 		description: declarationInfo.description || "",
 		hasBraceInitializer: isArray && initializerIndex < 0 && beforeInitializer.some(item => item.value === "{"),
 		declaratorCount: declarationInfo.declaratorCount || 1,

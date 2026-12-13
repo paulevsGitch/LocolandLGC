@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.4 — Declaration, include and array validation
+
+- Treat a function source file as its own declaration when its basename matches the function catalogue source.
+- Accept `extern` prototypes without duplicate-function diagnostics and use their declared signatures in place of bundled signatures.
+- Clarify that `SetPosition` sets the camera (screen centre) to the supplied world coordinates.
+- Resolve declarations transitively through nested includes and report redundant nested includes with the earlier including script identified.
+- Report both missing and excess function arguments as errors.
+- Reject variable redeclarations that shadow parameters or declarations in enclosing function blocks while preserving sibling-block and separate-function scopes.
+- Reject string literals placed directly beside another expression without `+`.
+- Reject empty unsized array brace initializers and C-style typed-array assignment expressions; preserve assignment between declared arrays.
+- Require array dimensions to be compile-time constants, including values supplied by `#define` constants.
+- Add regression coverage for function source matching, external signatures, transitive include visibility, duplicate includes, argument counts, lexical redeclarations, string concatenation and array declarations/assignments.
+
 ## 0.2.3 — Language control flow, formatting and OpenLocoland API support
 
 - Reject the unsupported `continue` statement and add `goto` statements with label recognition.

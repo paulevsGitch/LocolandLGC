@@ -212,8 +212,15 @@ assert(defineOverride && defineOverride.severity === vscode.DiagnosticSeverity.W
 assert(result.diagnostics.some(item => item.code === "lgc.duplicateDeclaration" &&
 	item.message.includes("variable declaration 'x'") && item.severity === vscode.DiagnosticSeverity.Error),
 	"repeated variable declarations must remain errors");
-assert(!result.diagnostics.some(item => item.code === "lgc.duplicateDeclaration" && item.message.includes("variable declaration 'y'")),
-	"a declaration that shadows a variable in a nested lexical scope must remain valid");
+assert(result.diagnostics.some(item => item.code === "lgc.duplicateDeclaration" && item.message.includes("variable declaration 'y'") &&
+	item.severity === vscode.DiagnosticSeverity.Error),
+	"a declaration that shadows a variable in a nested lexical scope must be rejected");
+result = analyze("void Test(int value) { { int value; } }");
+assert(result.diagnostics.some(item => item.code === "lgc.duplicateDeclaration" && item.message.includes("variable declaration 'value'")),
+	"a nested declaration must not redeclare a function parameter");
+result = analyze("void Test() { { int sibling; } { int sibling; } }");
+assert(!result.diagnostics.some(item => item.code === "lgc.duplicateDeclaration" && item.message.includes("variable declaration 'sibling'")),
+	"same-named variables in sibling blocks must remain independent");
 
 const branchDuplicateSource = [
 	"#ifdef FEATURE_A",
@@ -248,6 +255,10 @@ result = analyze("void Test() { NeedsRequiredArgument(); }", [requiredFunction])
 const missingArgument = result.diagnostics.find(item => item.message.includes("NeedsRequiredArgument expects"));
 assert(missingArgument && missingArgument.severity === vscode.DiagnosticSeverity.Error,
 	"calls missing required arguments must be errors rather than warnings");
+result = analyze("void Test() { NeedsRequiredArgument(1, 2); }", [requiredFunction]);
+const extraArgument = result.diagnostics.find(item => item.code === "lgc.tooManyArguments");
+assert(extraArgument && extraArgument.severity === vscode.DiagnosticSeverity.Error,
+	"calls with too many arguments must be errors rather than warnings");
 
 console.log("LGC syntax-check smoke tests passed.");
 

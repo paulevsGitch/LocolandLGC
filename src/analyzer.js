@@ -71,9 +71,8 @@ function constantExpressionType(constant) {
 /**
  * Checks whether an initializer can be evaluated without reading runtime state.
  * Literals, supported operators, brace arrays and recursively resolvable object-like
- * macros are accepted. Variables and function calls are rejected. Unknown all-uppercase
- * identifiers are treated as possible build-time defines to avoid false positives when
- * the game build supplies macros that are not present in the workspace.
+ * macros are accepted. Variables, unresolved identifiers and function calls are rejected.
+ * Array dimensions therefore require a literal or a known `#define` in the current context.
  *
  * @param {import("./models").Token[]} tokens Initializer expression.
  * @param {Map<string, import("./models").LgcConstant>} constants Known constants/macros.
@@ -354,18 +353,15 @@ function functionCollisionReason(fn, parsed, functionCatalog = [], workspaceFunc
 			? [...functionCatalog.values()]
 			: [];
 	const engineFunction = catalogueEntries.find(item => item && item.name === fn.name);
-	// Catalogue entries contain only basenames (for example `export.lgc`). A parsed
-	// declaration is considered to come from that catalogue source only when its actual
-	// workspace path or URI points into the game's shared maps/script directory. Matching
-	// basenames alone would let a level-local file named `export.lgc` bypass API collisions.
 	const uriPath = fn.uri && (fn.uri.fsPath || fn.uri.path || fn.uri.toString && fn.uri.toString()) || "";
-	const parsedSourcePath = `${fn.source || ""} ${uriPath}`.replace(/\\/g, "/");
-	const isStandardScriptPath = /(?:^|\/)maps\/script\//i.test(parsedSourcePath);
-	const sameCatalogSource = Boolean(engineFunction && isStandardScriptPath &&
-		normalizeLgcSource(fn.source || uriPath) === normalizeLgcSource(engineFunction.source));
-	// A user-authored prototype (`extern`) is still a declaration and cannot replace an
-	// engine API name. Only the corresponding declaration parsed from the actual standard
-	// library source is exempt from the collision diagnostic.
+	// Catalogue sources are stored by filename. Opening that source file is not a user
+	// redefinition, even when the file is outside the configured game-root workspace.
+	const sourceCandidates = [fn.source, uriPath].filter(Boolean);
+	const sameCatalogSource = Boolean(engineFunction && sourceCandidates.some(source =>
+		normalizeLgcSource(source) === normalizeLgcSource(engineFunction.source)));
+	// An extern declaration is the authoritative signature for subsequent call checks.
+	// It may intentionally refine an engine catalogue entry and is never a definition collision.
+	if (fn.external) return null;
 	if (engineFunction && !sameCatalogSource) return "the standard header already provides a function with this name";
 	/**
 	 * @param {import("./models").LgcFunction} item Candidate declaration to compare with the bundled API entry.
@@ -375,6 +371,7 @@ function functionCollisionReason(fn, parsed, functionCatalog = [], workspaceFunc
 		if (!item || item.external) return false;
 		if (item.uri && fn.uri && item.uri.toString() === fn.uri.toString()) return false;
 		if (normalizeWorkspaceSourcePath(item.source) === normalizeWorkspaceSourcePath(fn.source)) return false;
+		if (engineFunction && normalizeLgcSource(item.source) === normalizeLgcSource(engineFunction.source) && sameCatalogSource) return false;
 		const source = item.source || "";
 		return isAlwaysAvailableSource(source) || isFunctionSourceIncluded(source, includes, fn.offset);
 	};
@@ -522,14 +519,20 @@ function findUnsupportedTypeDeclarations(tokens, sourceText = "", constants = ne
 /**
  * Extracts source-level include directives in lexical order.
  * @param {string} sourceText Complete source text.
- * @returns {Array<{path:string, offset:number}>} Include paths and directive offsets.
+ * @returns {Array<{path:string, offset:number, pathOffset:number, pathEnd:number}>} Include paths and source ranges.
  */
 function parseIncludeDirectives(sourceText) {
 	const result = [];
 	const pattern = /^[ \t]*#[ \t]*include[ \t]*[<"]([^">]+)[>"][^\r\n]*$/gm;
 	let match;
 	while ((match = pattern.exec(sourceText)) !== null) {
-		result.push({ path: match[1].replace(/\\/g, "/").replace(/^\.\//, ""), offset: match.index });
+		const pathOffset = match.index + match[0].indexOf(match[1]);
+		result.push({
+			path: match[1].replace(/\\/g, "/").replace(/^\.\//, ""),
+			offset: match.index,
+			pathOffset,
+			pathEnd: pathOffset + match[1].length
+		});
 	}
 	return result;
 }
@@ -603,11 +606,16 @@ function isAlwaysAvailableFunction(item) {
  * @returns {import("./models").LgcFunction|null} A visible declaration, or `null`.
  */
 function resolveVisibleFunction(name, callToken, parsed, functions, functionCatalog = [], workspaceFunctionEntries = new Map(), includes = []) {
-	const engine = functionCatalog.find(item => item.name === name && isAlwaysAvailableFunction(item));
-	if (engine) return engine instanceof LgcFunction ? engine : new LgcFunction(engine);
-
 	const local = (parsed.functions || []).filter(fn => fn.name === name && fn.offset <= callToken.start)
 		.sort((a, b) => b.offset - a.offset);
+	const localExternal = local.find(fn => fn.external);
+	if (localExternal) return localExternal;
+	const indexedExternal = (workspaceFunctionEntries.get(name) || []).find(fn => fn && fn.external &&
+		(isAlwaysAvailableSource(fn.source) || isFunctionSourceIncluded(fn.source, includes, callToken.start)));
+	if (indexedExternal) return indexedExternal;
+
+	const engine = functionCatalog.find(item => item.name === name && isAlwaysAvailableFunction(item));
+	if (engine) return engine instanceof LgcFunction ? engine : new LgcFunction(engine);
 	if (local.length) return local[0];
 
 	const candidates = [];
@@ -891,6 +899,58 @@ function findMixedStringAdditionTokens(tokens, variables, functions, constants) 
 }
 
 /**
+ * Finds adjacent expression operands where a string literal is followed by another value
+ * without the required concatenation operator. String literals used as assignments,
+ * return values, arguments or comparisons are left untouched.
+ * @param {import("./models").Token[]} tokens Semantic token stream.
+ * @param {string} sourceText Source text used to ignore preprocessor directives.
+ * @returns {import("./models").Token[]} Tokens to highlight for missing string concatenation.
+ */
+function findMissingStringConcatenationTokens(tokens, sourceText) {
+	const ignoredLines = preprocessorLines(tokens, sourceText);
+	const nonValueKeywords = new Set(["return", "case", "if", "else", "while", "for", "switch", "sizeof"]);
+	const endsValue = token => Boolean(token && !nonValueKeywords.has(token.value) && (
+		["identifier", "number", "string", "char"].includes(token.type) || [")", "]", "++", "--"].includes(token.value)
+	));
+	const startsValue = token => Boolean(token && (
+		["identifier", "number", "string", "char"].includes(token.type) || ["(", "!", "~", "&"].includes(token.value)
+	));
+	const invalid = [];
+	for (let i = 0; i < tokens.length; i++) {
+		const token = tokens[i];
+		if (token.type !== "string" || ignoredLines.has(token.line)) continue;
+		const previous = tokens[i - 1];
+		const next = tokens[i + 1];
+		if (endsValue(previous) && token.start >= previous.end) invalid.push(token);
+		else if (startsValue(next) && !ignoredLines.has(next.line)) invalid.push(next);
+	}
+	return invalid;
+}
+
+/**
+ * Finds array assignments that attempt to construct a C-style typed array value.
+ * Assigning one declared array to another remains valid.
+ * @param {import("./models").Token[]} tokens Semantic token stream.
+ * @param {VariableMap} variables Visible variable declarations.
+ * @returns {import("./models").Token[]} Type tokens introducing forbidden array constructors.
+ */
+function findCStyleArrayAssignmentTokens(tokens, variables) {
+	const invalid = [];
+	for (let i = 1; i < tokens.length - 2; i++) {
+		if (tokens[i].value !== "=" || tokens[i - 1].type !== "identifier") continue;
+		if (["=", "!", "<", ">"].includes(tokens[i - 1]?.value) || tokens[i + 1]?.value === "=") continue;
+		const target = resolveVariable(variables, tokens[i - 1].value, tokens[i - 1].start);
+		if (!target || !target.isArray) continue;
+		const typeToken = tokens[i + 1];
+		const bracketToken = tokens[i + 2];
+		if (typeToken.type === "identifier" && TYPE_WORDS.has(typeToken.value) && bracketToken?.value === "[") {
+			invalid.push(typeToken);
+		}
+	}
+	return invalid;
+}
+
+/**
  * Adds diagnostics for duplicate, overloaded and engine-reserved function names.
  * @param {*} VSCODE VS Code API namespace.
  * @param {*} document Analysed text document.
@@ -1012,8 +1072,9 @@ function findArrayArgumentToken(argument, variables, workspaceVariableEntries, i
  * @returns {Array<*>} VS Code diagnostics for the document.
  
  * @param {Array<string | {path:string, offset:number}> | null} visibilityIncludes Optional ordered include list used to resolve visible standard and workspace declarations.
+ * @param {{inheritedIncludes?:Array<{path:string,by:string,resolvedPath?:string}>,nestedIncludes?:Array<{includeOffset:number,includes:Array<{path:string,by:string,resolvedPath:string}>}>}} [includeContext] Recursive include context used for visibility and duplicate diagnostics.
  */
-function analyzeDocument(VSCODE, document, parsed, functions, constants, workspaceFunctionEntries = new Map(), functionCatalog = [], workspaceVariableEntries = new Map(), visibilityIncludes = null) {
+function analyzeDocument(VSCODE, document, parsed, functions, constants, workspaceFunctionEntries = new Map(), functionCatalog = [], workspaceVariableEntries = new Map(), visibilityIncludes = null, includeContext = {}) {
 	const config = VSCODE.workspace.getConfiguration("lgc.analysis", document.uri);
 	if (!config.get("enabled", true)) return [];
 	const severityValue = config.get("severity", "Warning");
@@ -1039,16 +1100,58 @@ function analyzeDocument(VSCODE, document, parsed, functions, constants, workspa
 	}
 	const variables = createAnalysisVariableMap(parsed.variables, sourceText.length);
 	const analysisParsed = { ...parsed, variables };
-	const includes = parseIncludeDirectives(sourceText);
+	const directIncludes = parseIncludeDirectives(sourceText);
+	const includes = directIncludes.slice();
+	const inheritedIncludes = Array.isArray(includeContext.inheritedIncludes) ? includeContext.inheritedIncludes : [];
+	const normalizeIncludeName = value => String(value || "").replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
+	const includeMatches = (left, right) => {
+		const a = normalizeIncludeName(left);
+		const b = normalizeIncludeName(right);
+		if (!a || !b) return false;
+		const aName = a.split("/").pop();
+		const bName = b.split("/").pop();
+		return a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`) || aName === bName;
+	};
+	const priorIncludes = [];
+	for (const entry of inheritedIncludes) priorIncludes.push(entry);
+	const nestedIncludeGroups = Array.isArray(includeContext.nestedIncludes) ? includeContext.nestedIncludes : [];
+	const nestedIncludesByOffset = new Map(nestedIncludeGroups.map(group => [group.includeOffset, group.includes || []]));
+	for (const include of directIncludes) {
+		const previous = priorIncludes.find(entry => includeMatches(include.path, entry.path) ||
+			(entry.resolvedPath && includeMatches(include.path, entry.resolvedPath)));
+		if (previous) {
+			const includeToken = { start: include.pathOffset, end: include.pathEnd };
+			diagnostics.push(diagnostic(VSCODE, document, includeToken,
+				`Include '${include.path}' is already included by '${previous.by || "an earlier script in the include chain"}'. Remove this redundant include.`,
+				VSCODE.DiagnosticSeverity.Error, "lgc.duplicateTransitiveInclude"));
+		} else {
+			const repeatedDirect = priorIncludes.find(entry => entry.currentDocument && includeMatches(include.path, entry.path));
+			if (repeatedDirect) {
+				diagnostics.push(diagnostic(VSCODE, document, { start: include.pathOffset, end: include.pathEnd },
+					`Include '${include.path}' is repeated in this file.`, VSCODE.DiagnosticSeverity.Error, "lgc.duplicateTransitiveInclude"));
+			}
+		}
+		priorIncludes.push({ path: include.path, by: "this script", currentDocument: true });
+		// Register every descendant imported by this direct include before processing the
+		// next directive. This catches direct includes which duplicate a nested dependency
+		// without incorrectly treating dependencies from later includes as earlier imports.
+		if (!previous) {
+			for (const nested of nestedIncludesByOffset.get(include.offset) || []) {
+				const alreadyKnown = priorIncludes.some(entry => includeMatches(nested.path, entry.path) ||
+					(entry.resolvedPath && includeMatches(nested.path, entry.resolvedPath)));
+				if (!alreadyKnown) priorIncludes.push(nested);
+			}
+		}
+	}
 	if (Array.isArray(visibilityIncludes)) {
-		const seenIncludePaths = new Set(includes.map(item => item.path.toLowerCase()));
-		for (const entry of visibilityIncludes) {
-			const path = typeof entry === "string" ? entry : entry && entry.path;
-			if (!path) continue;
-			const key = String(path).replace(/\\/g, "/").toLowerCase();
+		const seenIncludePaths = new Set(includes.map(item => normalizeIncludeName(item.path)));
+		for (const entry of [...visibilityIncludes, ...inheritedIncludes]) {
+			const includePath = typeof entry === "string" ? entry : entry && (entry.path || entry.resolvedPath);
+			if (!includePath) continue;
+			const key = normalizeIncludeName(includePath);
 			if (seenIncludePaths.has(key)) continue;
 			seenIncludePaths.add(key);
-			includes.push({ path: String(path), offset: typeof entry === "object" && Number.isFinite(entry.offset) ? entry.offset : -1 });
+			includes.push({ path: String(includePath), offset: -1 });
 		}
 	}
 	const visibleConstants = new Map();
@@ -1136,6 +1239,12 @@ function analyzeDocument(VSCODE, document, parsed, functions, constants, workspa
 						`Array '${entry.name}' must specify a size or provide a brace initializer. Use '${entry.name}[2];' or '${entry.name}[] = { 0, 1 };'.`,
 						VSCODE.DiagnosticSeverity.Error, "lgc.unsizedArrayWithoutInitializer"));
 				}
+				if (entry.arraySizeSpecified && entry.arraySizeTokens?.length &&
+					!isCompileTimeConstant(entry.arraySizeTokens, visibleConstants, new Set(), variables)) {
+					diagnostics.push(diagnostic(VSCODE, document, entry.arraySizeTokens[0],
+						`Array '${entry.name}' must use a compile-time constant size. Use a numeric literal or a #define constant instead of a runtime variable or expression.`,
+						VSCODE.DiagnosticSeverity.Error, "lgc.nonConstantArraySize"));
+				}
 				if (!entry.initializerEqualsToken || !entry.initializerTokens.length) continue;
 				/** @type {import("./models").Token[]} */
 				const initializer = entry.initializerTokens;
@@ -1155,6 +1264,11 @@ function analyzeDocument(VSCODE, document, parsed, functions, constants, workspa
 				}
 				/** @type {import("./models").Token[][]} */
 				const elements = splitTokenArguments(initializer, 1, closingBrace);
+				if (elements.length === 0 && !entry.arraySizeSpecified) {
+					diagnostics.push(diagnostic(VSCODE, document, initializer[0],
+						`Array '${entry.name}' cannot be initialized with an empty unsized brace list. Declare an explicit size, for example '${entry.name}[0];', or provide at least one element.`,
+						VSCODE.DiagnosticSeverity.Error, "lgc.emptyUnsizedArrayInitializer"));
+				}
 				if (entry.arraySize !== null && entry.arraySize !== undefined && elements.length !== entry.arraySize) {
 					diagnostics.push(diagnostic(VSCODE, document, entry.token,
 						`Array '${entry.name}' declares ${entry.arraySize} element(s), but its initializer contains ${elements.length}.`,
@@ -1269,6 +1383,13 @@ function analyzeDocument(VSCODE, document, parsed, functions, constants, workspa
 				VSCODE.DiagnosticSeverity.Error, "lgc.stringIntegerAddition"));
 		}
 	}
+	if (checkStringAddition) {
+		for (const token of findMissingStringConcatenationTokens(tokens, sourceText)) {
+			diagnostics.push(diagnostic(VSCODE, document, token,
+				`A string literal must be joined to the following or preceding expression with '+'. Use "text" + itoa(value) for string concatenation.`,
+				VSCODE.DiagnosticSeverity.Error, "lgc.missingStringConcatenation"));
+		}
+	}
 	for (let i = 0; i < tokens.length - 1; i++) {
 		const token = tokens[i];
 		if (token.type !== "identifier" || tokens[i + 1].value !== "(") continue;
@@ -1336,7 +1457,7 @@ function analyzeDocument(VSCODE, document, parsed, functions, constants, workspa
 		const maximum = (fn.params || []).length;
 		if (checkArity && (args.length < required || args.length > maximum)) {
 			const missingRequired = args.length < required;
-			const aritySeverity = missingRequired ? VSCODE.DiagnosticSeverity.Error : severity;
+			const aritySeverity = VSCODE.DiagnosticSeverity.Error;
 			const arityCode = missingRequired ? "lgc.missingRequiredArguments" : "lgc.tooManyArguments";
 			diagnostics.push(diagnostic(VSCODE, document, token,
 				`${token.value} expects ${required === maximum ? required : `${required}-${maximum}`} argument(s), but ${args.length} supplied.`, aritySeverity, arityCode));
@@ -1355,6 +1476,11 @@ function analyzeDocument(VSCODE, document, parsed, functions, constants, workspa
 		}
 	}
 	if (config.get("checkAssignments", true)) {
+		for (const token of findCStyleArrayAssignmentTokens(tokens, variables)) {
+			diagnostics.push(diagnostic(VSCODE, document, token,
+				"C-style array construction cannot be assigned to an existing LGC array. Declare the source array separately, then assign the array variable.",
+				VSCODE.DiagnosticSeverity.Error, "lgc.cStyleArrayAssignment"));
+		}
 		for (let i = 1; i < tokens.length - 1; i++) {
 			if (tokens[i].value !== "=" || tokens[i - 1].type !== "identifier") continue;
 			const previous = tokens[i - 2] ? tokens[i - 2].value : "";
@@ -1395,5 +1521,6 @@ module.exports = {
 	findMissingSemicolonTokens, findRepeatedDeclaratorTypes, findUnsupportedTypeDeclarations,
 	parseIncludeDirectives, isFunctionSourceIncluded, isConstantVisible, isAlwaysAvailableFunction, resolveVisibleFunction,
 	findUnknownValueIdentifiers, preprocessorDefinedSymbolsByLine, hasVisibleWorkspaceGlobalVariable, createAnalysisVariableMap, findInvalidDefineTokens, findArrayArgumentToken, leftPlusOperand, rightPlusOperand, findMixedStringAdditionTokens,
+	findMissingStringConcatenationTokens, findCStyleArrayAssignmentTokens,
 	analyzeDocument
 };

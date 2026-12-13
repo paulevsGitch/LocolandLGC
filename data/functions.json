@@ -3355,7 +3355,7 @@
 			}
 		],
 		"signature": "GetModVid(string modId)",
-		"description": "Returns the in-game VID for a mod type identified by its string ID (for example, \"mod_name\"). Returns 0 when no currently loaded mod provides that type.",
+		"description": "Returns the in-game VID for a mod type identified by its string ID (for example, \"mod:name\"). Returns 0 when no currently loaded mod provides that type.",
 		"category": "OpenLocoland API",
 		"source": "OpenLocoland",
 		"external": true
@@ -6142,7 +6142,7 @@
 			}
 		],
 		"signature": "SetPosition(int x, int y)",
-		"description": "Sets the position value in the game engine.",
+		"description": "Sets the camera position (the centre of the screen) to the specified world coordinates (x, y).",
 		"category": "Engine API",
 		"source": "export.lgc",
 		"id": 116,

@@ -40,8 +40,8 @@ class DocumentCacheStore {
 			document.version,
 			this.workspaceIndex.version,
 			parsed,
-			() => this.workspaceIndex.makeFunctionMap(parsed),
-			() => this.workspaceIndex.makeConstantMap(parsed)
+			() => this.workspaceIndex.makeFunctionMap(parsed, document.uri),
+			() => this.workspaceIndex.makeConstantMap(parsed, document.uri)
 		);
 		this.entries.set(key, entry);
 		return entry;

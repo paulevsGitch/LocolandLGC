@@ -206,15 +206,22 @@ assert.notStrictEqual(sourceLessWorkspaceFunctionMap.get("Sin"), userSinDefiniti
 const standardSinDeclaration = parseSyntax("extern Sin(int angle) 165;",
 	{ toString: () => "file:///game/maps/script/export.lgc" }, () => "maps/script/export.lgc");
 const enrichedStandardSinMap = createFunctionMap(standardSinDeclaration, [{ ...sourceLessEngineFunction, source: "export.lgc" }]);
-assert.strictEqual(enrichedStandardSinMap.get("Sin"), standardSinDeclaration.functions[0],
-	"the matching declaration in the actual standard export.lgc may enrich its catalogue entry");
-const userSinPrototype = parseSyntax("extern Sin(int angle) 123;",
+assert(enrichedStandardSinMap.get("Sin").external &&
+	enrichedStandardSinMap.get("Sin").source === "maps/script/export.lgc" &&
+	enrichedStandardSinMap.get("Sin").description,
+	"the matching extern declaration in standard export.lgc must retain its source signature and curated catalogue documentation");
+const userSinPrototype = parseSyntax("extern Sin(string angle) 123;",
 	{ toString: () => "file:///game/l01/user-api.lgc" }, () => "l01/user-api.lgc");
-assert(functionCollisionReason(userSinPrototype.functions[0], userSinPrototype, functionCatalog, new Map(), []),
-	"user extern prototypes must not bypass engine API name collisions");
-const userSinPrototypeAnalysis = analyze("extern Sin(int angle) 123;", { name: "user-api-prototype.lgc" });
-assert(userSinPrototypeAnalysis.diagnostics.some(item => item.code === "lgc.functionNameCollision"),
-	"a user extern prototype must produce an engine API collision diagnostic");
+assert.strictEqual(functionCollisionReason(userSinPrototype.functions[0], userSinPrototype, functionCatalog, new Map(), []), null,
+	"user extern prototypes must be accepted as declarations rather than duplicate definitions");
+const userSinPrototypeMap = createFunctionMap(userSinPrototype, functionCatalog);
+assert.strictEqual(userSinPrototypeMap.get("Sin").params[0].type, "string",
+	"an extern signature must replace the predefined parameter signature when they differ");
+assert(userSinPrototypeMap.get("Sin").description,
+	"an extern signature override must retain the bundled API documentation");
+const userSinPrototypeAnalysis = analyze("extern Sin(string angle) 123;", { name: "user-api-prototype.lgc" });
+assert(!userSinPrototypeAnalysis.diagnostics.some(item => item.code === "lgc.functionNameCollision"),
+	"a user extern prototype must not produce an engine API collision diagnostic");
 const engineSinPrototype = parseSyntax("extern Sin(int angle) 123;",
 	{ toString: () => "file:///game/maps/script/export.lgc" }, () => "maps/script/export.lgc");
 assert.strictEqual(functionCollisionReason(engineSinPrototype.functions[0], engineSinPrototype, functionCatalog, new Map(), []), null,

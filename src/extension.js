@@ -170,7 +170,7 @@ function updateDefineHighlights(state, editor) {
 		}
 	}
 	const tokens = tokenize(text);
-	const functions = state.workspaceIndex.makeFunctionMap(cached.parsedSource);
+	const functions = state.workspaceIndex.makeFunctionMap(cached.parsedSource, document.uri);
 	const availableDefines = new Map(visibleWorkspaceConstants);
 	for (const [name, constant] of cached.parsedSource.constants) availableDefines.set(name, constant);
 	const functionAliases = collectFunctionAliases(text, functions, availableDefines);
@@ -220,6 +220,11 @@ function refreshVisibleDefineHighlights(state) {
 function updateDiagnostics(state, document) {
 	if (!state || document.languageId !== "lgc") return;
 	const cachedDocument = state.documentCache.get(document);
+	const visibilityIncludes = state.workspaceIndex.getVisibleIncludePaths(document.uri);
+	const includeContext = {
+		inheritedIncludes: state.workspaceIndex.collectInheritedIncludeContextForUri(document.uri),
+		nestedIncludes: state.workspaceIndex.getNestedIncludesByOffset(document.uri)
+	};
 	const diagnostics = analyzeDocument(
 		VSCODE,
 		document,
@@ -228,7 +233,9 @@ function updateDiagnostics(state, document) {
 		cachedDocument.constantsMap.get(),
 		state.workspaceIndex.workspaceFunctionEntries,
 		FUNCTION_CATALOG,
-		state.workspaceIndex.workspaceVariableEntries
+		state.workspaceIndex.workspaceVariableEntries,
+		visibilityIncludes,
+		includeContext
 	);
 	state.diagnosticCollection.set(document.uri, diagnostics);
 }

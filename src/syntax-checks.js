@@ -386,9 +386,9 @@ function mutuallyExclusiveBranches(left, right) {
 }
 
 /**
- * Finds repeated variable declarations in the same lexical scope and repeated
- * object-like or function-like `#define` names in the same preprocessor branch.
- * Shadowing in nested scopes and mutually exclusive preprocessor alternatives remain valid.
+ * Finds repeated variable declarations in the same scope or an enclosing function scope,
+ * plus repeated object-like or function-like `#define` names in the same preprocessor branch.
+ * Sibling function/block scopes and mutually exclusive preprocessor alternatives remain valid.
  *
  * @param {import("./models").ParsedSource} parsed Parsed source with scoped declarations.
  * @param {import("./models").Token[]} tokens Semantic token stream.
@@ -398,22 +398,30 @@ function mutuallyExclusiveBranches(left, right) {
 function findDuplicateDeclarationTokens(parsed, tokens, sourceText) {
 	const duplicates = [];
 	for (const [name, declarations] of parsed.variables || []) {
-		const byScope = new Map();
-		for (const declaration of declarations) {
-			if (!declaration.token) continue;
-			const scopeKey = declaration.scope || "<file-scope>";
-			if (!byScope.has(scopeKey)) byScope.set(scopeKey, []);
-			byScope.get(scopeKey).push(declaration);
-		}
-		for (const scopedDeclarations of byScope.values()) {
-			scopedDeclarations.sort((left, right) => left.token.start - right.token.start);
-			const seen = [];
-			for (const declaration of scopedDeclarations) {
-				const branch = preprocessorBranchPath(sourceText, declaration.token.start);
-				const previous = seen.find(item => !mutuallyExclusiveBranches(item.branch, branch));
-				if (previous) duplicates.push({ name, kind: "variable", token: declaration.token });
-				else seen.push({ declaration, branch });
-			}
+		const ordered = declarations
+			.filter(declaration => declaration.token && declaration.scope)
+			.sort((left, right) => left.token.start - right.token.start);
+		const seen = [];
+		for (const declaration of ordered) {
+			const branch = preprocessorBranchPath(sourceText, declaration.token.start);
+			const isAncestor = (ancestor, descendant) => {
+				let current = descendant;
+				while (current) {
+					if (current === ancestor) return true;
+					current = current.parent;
+				}
+				return false;
+			};
+			const previous = seen.find(item => {
+				if (mutuallyExclusiveBranches(item.branch, branch)) return false;
+				if (item.scope === declaration.scope) return true;
+				// LGC does not permit a local declaration to shadow a variable or parameter
+				// from an enclosing function block. File-scope globals remain independently
+				// visible and are intentionally excluded from this nested-block rule.
+				return item.scope.depth > 0 && isAncestor(item.scope, declaration.scope);
+			});
+			if (previous) duplicates.push({ name, kind: "variable", token: declaration.token });
+			seen.push({ scope: declaration.scope, branch });
 		}
 	}
 

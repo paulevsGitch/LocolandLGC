@@ -12,7 +12,7 @@ These notes summarize language behavior observed in the supplied script set. The
 - Preprocessor directives include `#include`, `#define`, `#ifndef`, `#ifdef`, `#else`, `#endif` and related conditional directives.
 - Both `//` and `/* ... */` comments occur.
 - Integer literals include decimal and hexadecimal forms.
-- Strings are concatenated with `+` in the supplied scripts.
+- Strings are concatenated with `+` in the supplied scripts; placing an expression directly beside a string literal without `+` is invalid.
 
 ## Engine handles and values
 
@@ -82,8 +82,8 @@ The supplied scripts show several legacy aliases and macros, including lowercase
 ## Type analysis behavior
 
 - Variables declared at file scope are visible to functions in that file after their declaration. Function parameters are visible throughout the function body.
-- Local declarations are associated with their enclosing brace scope. An inner declaration shadows an outer declaration only inside the inner block; leaving the block restores the outer binding. Same-named locals in different functions are independent.
-- The analyzer recognizes comma-separated declarations, primitive arrays, `static`/`extern` declarations and the observed primitive types `int`, `string` and `char`. Local pointer/reference declarations remain conservatively typed as `unknown`; typed function pointer parameters preserve their declared primitive element type.
+- Local declarations are associated with their enclosing brace scope. Redeclaring a function parameter or a variable from an enclosing block in a nested block is an error; same-named locals in sibling blocks or separate functions are independent.
+- The analyzer recognizes comma-separated declarations, primitive arrays, `static`/`extern` declarations and the observed primitive types `int`, `string` and `char`. Array dimensions must be compile-time constants, including numeric `#define` values; runtime variables and expressions containing them are rejected. An unsized array must have a non-empty brace initializer, and an empty brace initializer is only accepted when an explicit size is present. Existing arrays may be assigned from other declared arrays, but C-style array constructors cannot be used as assignment expressions. Local pointer/reference declarations remain conservatively typed as `unknown`; typed function pointer parameters preserve their declared primitive element type.
 - Character literals have type `char`; integer literals have type `int`; string literals have type `string`. Numeric `int`/`char` conversions are treated as compatible, following C-like integer promotion behavior.
 - For script functions without an explicit return type, the analyzer infers a return type only when every observed `return` expression resolves to the same known primitive type. Mixed or unresolved return expressions remain `unknown`.
 - Array indexing preserves the primitive element type. Pointer operations and more complex engine-specific expressions remain `unknown`.
@@ -199,6 +199,14 @@ Any function, including a user-defined function, can receive an entire array thr
 
 ## OpenLocoland runtime API
 
-`GetModVid(string modId)` is an OpenLocoland runtime function separate from the legacy Locoland engine API. It returns the in-game VID assigned to a mod type identified by a string ID such as `"mod_name"`; it returns `0` when no currently loaded mod provides that type.
+`GetModVid(string modId)` is an OpenLocoland runtime function separate from the legacy Locoland engine API. It returns the in-game VID assigned to a mod type identified by a string ID such as `"mod:name"`; it returns `0` when no currently loaded mod provides that type.
 
 The OpenLocoland v0.2.14 release description, published on December 7, 2026, describes the first step of mod support: mods can contribute objects, vehicles, weapons, images, icons, sounds, names and ground textures, or change game values; maps declare which mods they use. The same release description says that map scripts can no longer start external programs or write files outside the game. These are runtime restrictions and mod-loading capabilities, not additional LGC syntax rules. See the [v0.2.14 release description](https://www.moddb.com/mods/openlocoland/downloads/openlocoland-v0214-setup).
+
+
+## External declarations and include visibility (0.2.4)
+
+- An `extern` function declaration is a prototype, not a competing implementation. Its parameter signature takes precedence over the bundled function metadata for calls in the visible compilation context.
+- A source file whose basename matches a catalogue function's `source` is treated as that function's own source when checking duplicate function names.
+- Include visibility is transitive: declarations from files included by an included script are visible to the parent compilation context. A nested script must not include a file already brought into the same chain by an earlier included script; the diagnostic identifies the script that first included it.
+- Calls that supply more arguments than the known function signature permits are errors, just like calls missing required arguments.

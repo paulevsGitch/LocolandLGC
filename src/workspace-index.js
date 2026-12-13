@@ -121,6 +121,29 @@ function hasCatalogueDocumentation(declaration, catalogEntry) {
 }
 
 /**
+ * Merges an external prototype's declared call signature with the curated engine metadata.
+ * The prototype controls parameters and its display signature, while catalogue descriptions,
+ * categories and known return-type information remain available to editor features.
+ * @param {import("./models").LgcFunction} declaration Parsed extern prototype.
+ * @param {import("./models").LgcFunction|null|undefined} catalogueEntry Matching bundled function, when one exists.
+ * @returns {import("./models").LgcFunction} Function entry with extern parameters and catalogue documentation.
+ */
+function mergeExternalFunctionSignature(declaration, catalogueEntry) {
+	if (!catalogueEntry) return declaration;
+	return new LgcFunction({
+		...catalogueEntry,
+		...declaration,
+		params: declaration.params,
+		signature: declaration.signature || catalogueEntry.signature,
+		returnType: declaration.returnType && declaration.returnType !== "unknown"
+			? declaration.returnType : (catalogueEntry.returnType || "unknown"),
+		description: catalogueEntry.description || declaration.description || "",
+		category: catalogueEntry.category || declaration.category,
+		source: declaration.source && declaration.source !== "current document" ? declaration.source : (catalogueEntry.source || declaration.source)
+	});
+}
+
+/**
  * Creates the merged function lookup map independently of the VS Code extension host.
  * Bundled API names remain reserved even when a catalogue record lacks optional source metadata.
  * Declarations parsed from the matching real maps/script file may enrich signatures and source
@@ -131,7 +154,7 @@ function hasCatalogueDocumentation(declaration, catalogEntry) {
  * @param {Map<string, import("./models").LgcFunction>} [workspaceFunctions] Workspace lookup map.
  * @returns {Map<string, import("./models").LgcFunction>} Merged function map.
  */
-function createFunctionMap(parsed, functionCatalog = [], workspaceFunctions = new Map()) {
+function createFunctionMap(parsed, functionCatalog = [], workspaceFunctions = new Map(), workspaceFunctionEntries = new Map(), includes = []) {
 	const result = new Map();
 	const catalogueEntries = Array.isArray(functionCatalog)
 		? functionCatalog
@@ -144,13 +167,24 @@ function createFunctionMap(parsed, functionCatalog = [], workspaceFunctions = ne
 		result.set(fn.name, fn);
 		catalogueByName.set(fn.name, fn);
 	}
+	for (const [name, indexedItems] of workspaceFunctionEntries) {
+		const items = Array.isArray(indexedItems) ? indexedItems : [indexedItems];
+		const external = items.find(item => item && item.external &&
+			(isAlwaysAvailableSource(item.source) || isFunctionSourceIncluded(item.source, includes, Number.MAX_SAFE_INTEGER)));
+		if (external) result.set(name, mergeExternalFunctionSignature(external, catalogueByName.get(name)));
+	}
 	for (const [name, item] of workspaceFunctions) {
 		const bundled = catalogueByName.get(name);
+		const externalVisible = !item.external || isAlwaysAvailableSource(item.source) ||
+			isFunctionSourceIncluded(item.source, includes, Number.MAX_SAFE_INTEGER);
+		if (item.external && !externalVisible) continue;
 		if (!bundled) {
-			result.set(name, item);
+			if (!result.has(name) || item.external) result.set(name, item);
 			continue;
 		}
-		if (isSameStandardLibraryDeclaration(item, bundled)) {
+		if (item.external) {
+			result.set(name, mergeExternalFunctionSignature(item, bundled));
+		} else if (isSameStandardLibraryDeclaration(item, bundled)) {
 			if (hasCatalogueDocumentation(item, bundled)) item.description = bundled.description;
 			result.set(name, item);
 		}
@@ -161,7 +195,9 @@ function createFunctionMap(parsed, functionCatalog = [], workspaceFunctions = ne
 			result.set(item.name, item);
 			continue;
 		}
-		if (isSameStandardLibraryDeclaration(item, bundled)) {
+		if (item.external) {
+			result.set(item.name, mergeExternalFunctionSignature(item, bundled));
+		} else if (isSameStandardLibraryDeclaration(item, bundled)) {
 			if (hasCatalogueDocumentation(item, bundled)) item.description = bundled.description;
 			result.set(item.name, item);
 		}
@@ -178,7 +214,7 @@ function createFunctionMap(parsed, functionCatalog = [], workspaceFunctions = ne
  * @param {Map<string, import("./models").LgcConstant|import("./models").LgcConstant[]>} [workspaceConstants] Workspace definitions grouped by name.
  * @returns {Map<string, import("./models").LgcConstant>} Merged constant map.
  */
-function createConstantMap(parsed, constantCatalog = [], workspaceConstants = new Map()) {
+function createConstantMap(parsed, constantCatalog = [], workspaceConstants = new Map(), visibilityIncludes = []) {
 	const result = new Map();
 	const catalogueByName = new Map();
 	for (const item of constantCatalog) {
@@ -186,7 +222,7 @@ function createConstantMap(parsed, constantCatalog = [], workspaceConstants = ne
 		result.set(constant.name, constant);
 		catalogueByName.set(constant.name, constant);
 	}
-	const includes = parseIncludeDirectives(parsed.text || "");
+	const includes = parseIncludeDirectives(parsed.text || "").concat(visibilityIncludes || []);
 	for (const [name, indexedItems] of workspaceConstants) {
 		const items = Array.isArray(indexedItems) ? indexedItems : [indexedItems];
 		let visible = null;
@@ -249,16 +285,18 @@ class WorkspaceIndex {
  * @param {import("./models").ParsedSource} parsed Current document declarations to merge with the workspace snapshot.
  * @returns {Map<string, import("./models").LgcFunction>} Current function lookup with standard API names reserved.
  */
-	makeFunctionMap(parsed) {
-		return createFunctionMap(parsed, this.functionCatalog, this.workspaceFunctions);
+	makeFunctionMap(parsed, uri) {
+		const includes = this.getVisibleIncludePaths(uri);
+		return createFunctionMap(parsed, this.functionCatalog, this.workspaceFunctions, this.workspaceFunctionEntries, includes);
 	}
 
 	/** Merges engine, workspace and current-document constants for language providers. 
  * @param {import("./models").ParsedSource} parsed Current document declarations to merge with the workspace snapshot.
  * @returns {Map<string, import("./models").LgcConstant>} Current constant lookup including workspace defines.
  */
-	makeConstantMap(parsed) {
-		return createConstantMap(parsed, this.constantCatalog, this.workspaceConstantEntries);
+	makeConstantMap(parsed, uri) {
+		const includes = this.getVisibleIncludePaths(uri);
+		return createConstantMap(parsed, this.constantCatalog, this.workspaceConstantEntries, includes);
 	}
 
 	/**
@@ -366,6 +404,147 @@ class WorkspaceIndex {
 	}
 
 	/**
+	 * Collects the transitive include closure of a source file in directive order.
+	 * The returned paths are used by analysis, completion, hover and symbol resolution.
+	 * @param {string} sourcePath Canonical, lower-case path of the file to inspect.
+	 * @param {Set<string>} [visited] Canonical paths already traversed.
+	 * @param {Array<{path:string,offset:number}>} [result] Accumulated include paths.
+	 * @returns {Array<{path:string,offset:number}>} Direct and nested included source paths.
+	 */
+	collectIncludeClosure(sourcePath, visited = new Set(), result = []) {
+		const canonicalPath = path.resolve(sourcePath).toLowerCase();
+		if (visited.has(canonicalPath)) return result;
+		const nextVisited = new Set(visited);
+		nextVisited.add(canonicalPath);
+		for (const include of this.workspaceIncludeGraph.get(canonicalPath) || []) {
+			result.push({ path: include.path, offset: -1 });
+			result.push({ path: include.targetPath, offset: -1 });
+			const record = this.workspaceFileRecords.get(include.targetPath);
+			if (record && record.source) result.push({ path: record.source, offset: -1 });
+			this.collectIncludeClosure(include.targetPath, nextVisited, result);
+		}
+		return result;
+	}
+
+	/**
+	 * Returns the transitive includes visible in the current file, including its own nested includes.
+	 * @param {{fsPath?:string,path?:string}|{toString():string}} uri Source document URI.
+	 * @returns {Array<{path:string,offset:number}>} Include references visible to the document.
+	 */
+	getIncludeClosure(uri) {
+		const filePath = uri && (uri.fsPath || uri.path);
+		if (!filePath) return [];
+		return this.collectIncludeClosure(path.resolve(filePath).toLowerCase());
+	}
+
+	/**
+	 * Collects nested include directives for each direct include of the current document.
+	 * Each group is attached to the direct directive offset so diagnostics can process the
+	 * include tree in source order: a later direct include is rejected when an earlier
+	 * direct include already imported the same file at any nested depth.
+	 * @param {string} sourcePath Canonical, lower-case path of the included source.
+	 * @param {Set<string>} [visited] Canonical paths on the current recursive branch.
+	 * @param {Array<{path:string,by:string,resolvedPath:string}>} [result] Accumulated nested include entries.
+	 * @returns {Array<{path:string,by:string,resolvedPath:string}>} Nested include directives in depth-first order.
+	 */
+	collectNestedIncludeContext(sourcePath, visited = new Set(), result = []) {
+		const canonicalPath = path.resolve(sourcePath).toLowerCase();
+		if (visited.has(canonicalPath)) return result;
+		const nextVisited = new Set(visited);
+		nextVisited.add(canonicalPath);
+		const ownerRecord = this.workspaceFileRecords.get(canonicalPath);
+		const ownerName = ownerRecord?.source || path.basename(canonicalPath);
+		for (const edge of this.workspaceIncludeGraph.get(canonicalPath) || []) {
+			result.push({ path: edge.path, by: ownerName, resolvedPath: edge.targetPath });
+			this.collectNestedIncludeContext(edge.targetPath, nextVisited, result);
+		}
+		return result;
+	}
+
+	/**
+	 * Returns the recursive include descendants associated with each direct include directive.
+	 * The groups preserve source order and do not include the direct target itself.
+	 * @param {{fsPath?:string,path?:string}|{toString():string}} uri Source document URI.
+	 * @returns {Array<{includeOffset:number,includes:Array<{path:string,by:string,resolvedPath:string}>}>} Nested include groups.
+	 */
+	getNestedIncludesByOffset(uri) {
+		const filePath = uri && (uri.fsPath || uri.path);
+		if (!filePath) return [];
+		const canonicalPath = path.resolve(filePath).toLowerCase();
+		return (this.workspaceIncludeGraph.get(canonicalPath) || []).map(edge => ({
+			includeOffset: edge.offset,
+			includes: this.collectNestedIncludeContext(edge.targetPath, new Set([canonicalPath]))
+		}));
+	}
+
+	/**
+	 * Collects files already imported by an ancestor before the current file was included.
+	 * These entries support diagnostics for redundant includes in nested scripts.
+	 * @param {string} sourcePath Canonical, lower-case child path.
+	 * @param {Set<string>} [visited] Ancestor paths already inspected.
+	 * @param {Array<{path:string,by:string,resolvedPath?:string}>} [result] Accumulated prior includes.
+	 * @returns {Array<{path:string,by:string,resolvedPath?:string}>} Includes imported earlier in the parent chain.
+	 */
+	collectInheritedIncludeContext(sourcePath, visited = new Set(), result = []) {
+		const canonicalPath = path.resolve(sourcePath).toLowerCase();
+		if (visited.has(canonicalPath)) return result;
+		const nextVisited = new Set(visited);
+		nextVisited.add(canonicalPath);
+		const collectPriorBranch = (ownerPath, offsetLimit, includeStack = new Set()) => {
+			const ownerCanonicalPath = path.resolve(ownerPath).toLowerCase();
+			if (includeStack.has(ownerCanonicalPath)) return;
+			const nextIncludeStack = new Set(includeStack);
+			nextIncludeStack.add(ownerCanonicalPath);
+			const ownerRecord = this.workspaceFileRecords.get(ownerCanonicalPath);
+			const ownerName = ownerRecord?.source || path.basename(ownerCanonicalPath);
+			for (const edge of this.workspaceIncludeGraph.get(ownerCanonicalPath) || []) {
+				if (edge.offset >= offsetLimit) continue;
+				result.push({ path: edge.path, by: ownerName, resolvedPath: edge.targetPath });
+				collectPriorBranch(edge.targetPath, Number.MAX_SAFE_INTEGER, nextIncludeStack);
+			}
+		};
+		for (const parent of this.workspaceIncludeParents.get(canonicalPath) || []) {
+			collectPriorBranch(parent.sourcePath, parent.offset);
+			this.collectInheritedIncludeContext(parent.sourcePath, nextVisited, result);
+		}
+		return result;
+	}
+
+	/**
+	 * Merges the current file's transitive includes with sources imported earlier by its parents.
+	 * @param {{fsPath?:string,path?:string}|{toString():string}} uri Source document URI.
+	 * @returns {Array<{path:string,offset:number}>} Every source visible through the include chain.
+	 */
+	getVisibleIncludePaths(uri) {
+		const result = this.getIncludeClosure(uri);
+		for (const entry of this.collectInheritedIncludeContextForUri(uri)) {
+			result.push({ path: entry.path, offset: -1 });
+			if (entry.resolvedPath) result.push({ path: entry.resolvedPath, offset: -1 });
+		}
+		return result;
+	}
+
+	/**
+	 * Returns inherited include entries for a document URI.
+	 * @param {{fsPath?:string,path?:string}|{toString():string}} uri Source document URI.
+	 * @returns {Array<{path:string,by:string,resolvedPath?:string}>} Earlier includes from the parent chain.
+	 */
+	collectInheritedIncludeContextForUri(uri) {
+		const filePath = uri && (uri.fsPath || uri.path);
+		return filePath ? this.collectInheritedIncludeContext(path.resolve(filePath).toLowerCase()) : [];
+	}
+
+	/**
+	 * Resolves the canonical document path used by the workspace include graph.
+	 * @param {{fsPath?:string,path?:string}} uri Source document URI.
+	 * @returns {string|null} Canonical path, or `null` when the URI has no file path.
+	 */
+	canonicalPathForUri(uri) {
+		const filePath = uri && (uri.fsPath || uri.path);
+		return filePath ? path.resolve(filePath).toLowerCase() : null;
+	}
+
+	/**
 	 * Rebuilds indexes from workspace `.lgc` files; open unsaved files use in-memory contents.
 	 * Only declarations in the root lexical scope are indexed as global variables.
 	 * @returns {Promise<void>} Resolves after all readable workspace files have been indexed.
@@ -421,7 +600,7 @@ class WorkspaceIndex {
 					const source = String(item.source || this.vscode.workspace.asRelativePath(uri, false) || filePath || uri.toString())
 						.replace(/\\/g, "/").replace(/^\.\//, "");
 					const parsed = this.parseDocument(text, uri, () => source);
-					nextFileRecords.set(canonicalPath, { parsed, uri, text });
+					nextFileRecords.set(canonicalPath, { parsed, uri, text, source });
 
 					const includeEdges = [];
 					if (filePath) {
@@ -443,11 +622,9 @@ class WorkspaceIndex {
 					nextIncludeGraph.set(canonicalPath, includeEdges);
 
 					for (const fn of parsed.functions) {
-						const isBundledExternal = fn.external && this.engineFunctionNames.has(fn.name);
-						if (isBundledExternal) continue;
 						if (!nextFunctionEntries.has(fn.name)) nextFunctionEntries.set(fn.name, []);
 						nextFunctionEntries.get(fn.name).push(fn);
-						if (!nextFunctions.has(fn.name)) nextFunctions.set(fn.name, fn);
+						if (!nextFunctions.has(fn.name) || fn.external) nextFunctions.set(fn.name, fn);
 					}
 
 					for (const [name, constant] of parsed.constants) {
@@ -519,5 +696,5 @@ class WorkspaceIndex {
 
 module.exports = {
 	WorkspaceIndex, createFunctionMap, createConstantMap, isSameStandardLibraryDeclaration,
-	resolveCaseInsensitiveFilePath, resolveIncludedFilePath
+	mergeExternalFunctionSignature, resolveCaseInsensitiveFilePath, resolveIncludedFilePath
 };

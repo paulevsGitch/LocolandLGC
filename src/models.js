@@ -211,6 +211,7 @@ class Scope {
  * @property {number|null} initializerEnd Exclusive end of the final initializer token.
  * @property {boolean} isArray Whether the declarator declares an array.
  * @property {boolean} arraySizeSpecified Whether the array declares an explicit non-empty size.
+ * @property {Token[]} arraySizeTokens Tokens forming the declared array-size expression.
  * @property {boolean} hasBraceInitializer Whether a brace initializer follows without an equals sign.
  * @property {number} declaratorCount Number of comma-separated declarators in the statement.
  * @property {Token|null} declarationSemicolonToken Statement terminator used by Quick Fix.
@@ -234,6 +235,7 @@ class VariableDeclaration {
 	 * @param {number|null} [data.initializerEnd=null] Exclusive end of initializer tokens.
 	 * @param {boolean} [data.isArray=false] Whether this is an array declaration.
 	 * @param {boolean} [data.arraySizeSpecified=false] Whether an explicit array size is present.
+	 * @param {Token[]} [data.arraySizeTokens=[]] Tokens forming the array-size expression.
 	 * @param {number|null} [data.arraySize=null] Numeric array size when statically known.
 	 * @param {string} [data.description=""] English description extracted from adjacent comments.
 	 * @param {boolean} [data.hasBraceInitializer=false] Whether a brace initializer omits the required equals sign.
@@ -247,7 +249,7 @@ class VariableDeclaration {
 	constructor({
 		name, type = "unknown", token, scope, visibleFrom, declarationOffset,
 		initializerTokens = [], initializerEqualsToken = null, initializerStart = null, initializerEnd = null,
-		isArray = false, arraySizeSpecified = false, arraySize = null, description = "", hasBraceInitializer = false, declaratorCount = 1, declarationSemicolonToken = null,
+		isArray = false, arraySizeSpecified = false, arraySize = null, arraySizeTokens = [], description = "", hasBraceInitializer = false, declaratorCount = 1, declarationSemicolonToken = null,
 		declarationTypeToken = null, isLocal = false, isStatic = false, isParameter = false
 	} = {}) {
 		this.name = name;
@@ -263,6 +265,7 @@ class VariableDeclaration {
 		this.isArray = isArray;
 		this.arraySizeSpecified = arraySizeSpecified;
 		this.arraySize = arraySize;
+		this.arraySizeTokens = arraySizeTokens;
 		this.description = description;
 		this.hasBraceInitializer = hasBraceInitializer;
 		this.declaratorCount = declaratorCount;

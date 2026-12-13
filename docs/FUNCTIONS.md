@@ -410,7 +410,7 @@ Functions declared by the engine API, the transitive standard `header.lgc` inclu
 | `SetMouseClick` | `unknown` | `SetMouseClick(int firstOrsecond, int vk_button)` | Sets the mouse-click state used by the input system. |
 | `SetMusicVolume` | `unknown` | `SetMusicVolume(int volume)` | Volume=0-100 |
 | `SetNet` | `unknown` | `SetNet(int flag)` | Sets the net value in the game engine. |
-| `SetPosition` | `unknown` | `SetPosition(int x, int y)` | Sets the position value in the game engine. |
+| `SetPosition` | `unknown` | `SetPosition(int x, int y)` | Sets the camera position (the centre of the screen) to the specified world coordinates (x, y). |
 | `SetPushLine` | `unknown` | `SetPushLine(int begin_x, int begin_y, int end_x, int end_y, int push_flag)` | Sets the push-line property used by the game interface. |
 | `SetReg` | `unknown` | `SetReg(string path, string name, string value)` | Sets the reg value in the game engine. |
 | `SetScrollType` | `unknown` | `SetScrollType(int type)` | Sets the screen-scrolling mode bit mask. Use `SCROLL_*` flags to select border scrolling, arrow scrolling and other supported modes. |
@@ -552,7 +552,7 @@ Functions declared by the engine API, the transitive standard `header.lgc` inclu
 
 | Function | Return type | Signature | Description |
 |---|---|---|---|
-| `GetModVid` | `int` | `GetModVid(string modId)` | Returns the in-game VID for a mod type identified by its string ID (for example, "mod_name"). Returns 0 when no currently loaded mod provides that type. |
+| `GetModVid` | `int` | `GetModVid(string modId)` | Returns the in-game VID for a mod type identified by its string ID (for example, "mod:name"). Returns 0 when no currently loaded mod provides that type. |
 
 ## `optfields.lgc`
 

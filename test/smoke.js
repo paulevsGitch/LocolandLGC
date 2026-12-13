@@ -68,7 +68,10 @@ const externalSource = "extern AddCommand(int unit, int action, int x, int y, in
 const externalParsed = parseSource(externalSource, null);
 assert(externalParsed.functions.some(fn => fn.name === "AddCommand" && fn.external), "engine prototypes should be identified as external declarations");
 const bundledAddCommand = makeFunctionMap(null, externalParsed).get("AddCommand");
-assert(bundledAddCommand && bundledAddCommand.source === "export.lgc", "external engine prototypes must not replace bundled API documentation");
+assert(bundledAddCommand && bundledAddCommand.source === "export.lgc" &&
+	bundledAddCommand.params.length === externalParsed.functions[0].params.length &&
+	bundledAddCommand.description,
+	"external engine prototypes must provide the declared signature while retaining bundled API documentation");
 assert(parsed.variables.has("counter"), "typed variables should be indexed");
 assert(parsed.variables.has("label"), "string variables should be indexed");
 
@@ -648,13 +651,13 @@ const constantCatalog = require("../data/constants.json");
 const getModVid = catalog.find(item => item.name === "GetModVid");
 assert(getModVid && getModVid.signature === "GetModVid(string modId)" && getModVid.returnType === "int",
 	"GetModVid must be added as a typed OpenLocoland API function");
-assert(getModVid.description.includes("mod_name") && getModVid.description.includes("Returns 0"),
+assert(getModVid.description.includes("mod:name") && getModVid.description.includes("Returns 0"),
 	"GetModVid documentation must explain the mod string identifier and the zero fallback");
 assert(catalog.find(item => item.name === "GetDirection").description.includes("0 to 256"),
 	"GetDirection documentation must state the complete direction-angle range");
 assert(catalog.find(item => item.name === "MenuFind").description.includes("0 to 256"),
 	"menu direction documentation must state the complete angle range as well as the wildcard");
-const getModVidSource = "void ResolveMod() {\n\tint vid;\n\tvid = GetModVid(\"mod_name\");\n}";
+const getModVidSource = "void ResolveMod() {\n\tint vid;\n\tvid = GetModVid(\"mod:name\");\n}";
 const getModVidParsed = parseSource(getModVidSource, null);
 const getModVidDocument = makeDocumentForText(getModVidSource);
 const getModVidDiagnostics = analyzeDocument(getModVidDocument, getModVidParsed,
