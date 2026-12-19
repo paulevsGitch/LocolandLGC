@@ -215,6 +215,48 @@ function findMissingSemicolonTokens(tokens, sourceText, parsed = {}) {
 
 
 
+
+/**
+ * Finds statement terminators followed by an expression operator.
+ * A semicolon ends the current statement and cannot be used to split an expression
+ * across the same or following physical line. Semicolons inside `for` headers are ignored.
+ *
+ * @param {import("./models").Token[]} tokens Semantic token stream.
+ * @param {string} sourceText Complete source text, used to skip preprocessor directives.
+ * @returns {import("./models").Token[]} Semicolons that incorrectly terminate an expression.
+ */
+function findSemicolonInsideExpressionTokens(tokens, sourceText = "") {
+	/** @type {Set<number>} */
+	const ignoredLines = sourceText ? preprocessorLines(tokens, sourceText) : new Set();
+	/** @type {Set<string>} */
+	const continuationOperators = new Set([
+		"=", "+=", "-=", "*=", "/=", "%=", "+", "-", "*", "/", "%",
+		"&&", "||", "&", "|", "^", "==", "!=", "<", ">", "<=", ">=", "<<", ">>",
+		".", "->", "?", ":", ","
+	]);
+	/** @type {import("./models").Token[]} */
+	const invalid = [];
+	/** @type {number} */
+	let parenDepth = 0;
+	/** @type {number} */
+	let bracketDepth = 0;
+	for (let i = 0; i < tokens.length - 1; i++) {
+		/** @type {import("./models").Token} */
+		const token = tokens[i];
+		if (ignoredLines.has(token.line)) continue;
+		if (token.value === "(") parenDepth++;
+		else if (token.value === ")") parenDepth = Math.max(0, parenDepth - 1);
+		else if (token.value === "[") bracketDepth++;
+		else if (token.value === "]") bracketDepth = Math.max(0, bracketDepth - 1);
+		if (token.value !== ";" || parenDepth > 0 || bracketDepth > 0) continue;
+		/** @type {import("./models").Token|undefined} */
+		const next = tokens[i + 1];
+		if (!next || ignoredLines.has(next.line)) continue;
+		if (continuationOperators.has(next.value)) invalid.push(token);
+	}
+	return invalid;
+}
+
 /**
  * Finds top-level commas used as separators in a `for` header where LGC requires
  * semicolons. Commas nested inside function calls, array indices or grouped
@@ -449,6 +491,7 @@ module.exports = {
 	preprocessorLines,
 	findForLoopIntDeclarations,
 	findMissingSemicolonTokens,
+	findSemicolonInsideExpressionTokens,
 	findForLoopSeparatorErrors,
 	findRepeatedAssignmentTokens,
 	findEmptyAssignmentTokens,

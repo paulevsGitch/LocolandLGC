@@ -599,7 +599,7 @@ function parseVariables(tokens, text, functions, constants = new Map()) {
  */
 function parseDefines(text, source = "workspace") {
 	const result = new Map();
-	const pattern = /^\s*#\s*define\s+([A-Za-z_]\w*)(?:\(([^)]*)\))?\s*(.*)$/gm;
+	const pattern = /^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)(?:\(([^)]*)\))?[ \t]*(.*)$/gm;
 	let match;
 	while ((match = pattern.exec(text)) !== null) {
 		const lineEndIndex = text.indexOf("\n", match.index);

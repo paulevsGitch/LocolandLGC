@@ -19,7 +19,7 @@ const GLOBAL_VARIABLES_BY_NAME = new Map(GLOBAL_VARIABLE_CATALOG.map(item => [it
 /** @type {typeof import("./syntax-checks")} */
 const {
 	CONTINUATION_TOKENS, preprocessorLines, findForLoopIntDeclarations, findMissingSemicolonTokens,
-	findForLoopSeparatorErrors, findRepeatedAssignmentTokens, findDuplicateDeclarationTokens,
+	findForLoopSeparatorErrors, findRepeatedAssignmentTokens, findSemicolonInsideExpressionTokens, findDuplicateDeclarationTokens,
 	findEmptyAssignmentTokens, findEmptyControlConditionTokens, findUnsupportedTernaryTokens, findUnsupportedContinueTokens
 } = require("./syntax-checks");
 /** @type {typeof import("./label-highlighting")} */
@@ -928,6 +928,39 @@ function findMissingStringConcatenationTokens(tokens, sourceText) {
 }
 
 /**
+ * Finds indexing expressions applied to a scalar variable instead of an array or pointer.
+ * Workspace globals are considered only when their source is visible through the include context.
+ *
+ * @param {import("./models").Token[]} tokens Semantic token stream.
+ * @param {VariableMap} variables Current-file lexical declarations.
+ * @param {Map<string, object[]>} workspaceVariableEntries Indexed workspace globals.
+ * @param {{path:string,offset:number}[]} includes Visible include paths.
+ * @returns {import("./models").Token[]} Identifiers used as array bases despite being scalar variables.
+ */
+function findNonArrayIndexAccessTokens(tokens, variables, workspaceVariableEntries = new Map(), includes = []) {
+	/** @type {import("./models").Token[]} */
+	const invalid = [];
+	for (let i = 0; i < tokens.length - 1; i++) {
+		/** @type {import("./models").Token} */
+		const token = tokens[i];
+		if (token.type !== "identifier" || tokens[i + 1].value !== "[") continue;
+		/** @type {import("./models").VariableDeclaration|null} */
+		const declaration = resolveVariable(variables, token.value, token.start);
+		if (declaration) {
+			if (!declaration.isArray) invalid.push(token);
+			continue;
+		}
+		/** @type {object[]} */
+		const indexed = workspaceVariableEntries.get(token.value) || [];
+		/** @type {object|undefined} */
+		const visible = indexed.find(entry => isAlwaysAvailableSource(entry.source) ||
+			isFunctionSourceIncluded(entry.source, includes, token.start));
+		if (visible && !visible.isArray) invalid.push(token);
+	}
+	return invalid;
+}
+
+/**
  * Finds array assignments that attempt to construct a C-style typed array value.
  * Assigning one declared array to another remains valid.
  * @param {import("./models").Token[]} tokens Semantic token stream.
@@ -1159,6 +1192,13 @@ function analyzeDocument(VSCODE, document, parsed, functions, constants, workspa
 		if (isConstantVisible(constant, parsed, includes)) visibleConstants.set(name, constant);
 	}
 	for (const [name, constant] of parsed.constants || []) visibleConstants.set(name, constant);
+	if (config.get("checkArrayAccess", true)) {
+		for (const token of findNonArrayIndexAccessTokens(tokens, variables, workspaceVariableEntries, includes)) {
+			diagnostics.push(diagnostic(VSCODE, document, token,
+				`Variable '${token.value}' is not an array or pointer and cannot be indexed. Declare it as an array or use the variable without '[...]'.`,
+				VSCODE.DiagnosticSeverity.Error, "lgc.indexingNonArrayVariable"));
+		}
+	}
 
 	const forLoopDeclarations = config.get("checkForLoopIntDeclarations", true)
 		? findForLoopIntDeclarations(tokens, sourceText) : [];
@@ -1216,6 +1256,13 @@ function analyzeDocument(VSCODE, document, parsed, functions, constants, workspa
 			diagnostics.push(diagnostic(VSCODE, document, token,
 				"Missing ';' at the end of this statement. Add a semicolon before the line break.",
 				VSCODE.DiagnosticSeverity.Error, "lgc.missingSemicolon"));
+		}
+	}
+	if (config.get("checkSemicolons", true)) {
+		for (const token of findSemicolonInsideExpressionTokens(tokens, sourceText)) {
+			diagnostics.push(diagnostic(VSCODE, document, token,
+				"A semicolon terminates the statement and cannot appear before an expression operator. Remove the semicolon or complete the expression before it.",
+				VSCODE.DiagnosticSeverity.Error, "lgc.semicolonInsideExpression"));
 		}
 	}
 	if (config.get("checkDefineSyntax", true)) {
@@ -1521,6 +1568,6 @@ module.exports = {
 	findMissingSemicolonTokens, findRepeatedDeclaratorTypes, findUnsupportedTypeDeclarations,
 	parseIncludeDirectives, isFunctionSourceIncluded, isConstantVisible, isAlwaysAvailableFunction, resolveVisibleFunction,
 	findUnknownValueIdentifiers, preprocessorDefinedSymbolsByLine, hasVisibleWorkspaceGlobalVariable, createAnalysisVariableMap, findInvalidDefineTokens, findArrayArgumentToken, leftPlusOperand, rightPlusOperand, findMixedStringAdditionTokens,
-	findMissingStringConcatenationTokens, findCStyleArrayAssignmentTokens,
+	findMissingStringConcatenationTokens, findNonArrayIndexAccessTokens, findCStyleArrayAssignmentTokens,
 	analyzeDocument
 };

@@ -210,3 +210,12 @@ The OpenLocoland v0.2.14 release description, published on December 7, 2026, des
 - A source file whose basename matches a catalogue function's `source` is treated as that function's own source when checking duplicate function names.
 - Include visibility is transitive: declarations from files included by an included script are visible to the parent compilation context. A nested script must not include a file already brought into the same chain by an earlier included script; the diagnostic identifies the script that first included it.
 - Calls that supply more arguments than the known function signature permits are errors, just like calls missing required arguments.
+
+## Preprocessor completion and mod scripts (0.2.5)
+
+- When completion is requested at the directive name after `#`, the editor offers only `define` and `include`. Within an `#include` argument, a script inside a mod `scripts` directory receives filename suggestions for sibling `.lgc` scripts; the current file and non-LGC assets are excluded. If the opening quote has not been typed, completion inserts the required quotes.
+- Object-like `#define` values retain their replacement text even when the directive follows one or more blank lines. A defined object-like constant can be used as an array dimension in subsequent file-scope and function-scope declarations, regardless of its physical line number.
+- Indexing a scalar variable such as `int value; value[0] = 1;` is an error. Array and pointer declarations remain indexable.
+- A semicolon ends a statement; it cannot split an expression before an operator. String literals must also be joined to adjacent expressions with `+` (for example, `"Score: " + itoa(score)`).
+- For a mod script located below a directory named `scripts`, the extension checks only the `mod.json` directly above that `scripts` directory. Its `scripts` array must list the script basename with the `.lgc` extension and no path, for example `{"scripts": ["shuffle_array.lgc", "glowing_flowers.lgc"]}`. A script missing from that list receives a yellow warning decoration in the Explorer with a tooltip explaining the required manifest entry. A missing or invalid manifest is not inferred from a higher ancestor directory.
+

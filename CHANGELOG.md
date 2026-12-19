@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.5 — Expression checks, preprocessor completion and mod scripts
+
+- Report a statement terminator that appears before an expression is complete, such as a semicolon followed by an assignment operator.
+- Restrict completion immediately after `#` to the supported `define` and `include` directives.
+- Diagnose array-style indexing when the referenced declaration is a scalar variable.
+- Resolve `#define` constants as array dimensions regardless of blank lines or their position earlier in the file; definitions are available to subsequent declarations throughout nested code blocks.
+- Complete `#include` paths with sibling `.lgc` scripts when the current script is located inside a mod's `scripts` directory.
+- Check the `mod.json` file in the parent directory of `scripts` and mark scripts missing from its `scripts` list with a yellow Explorer decoration. Entries are matched by filename, including the `.lgc` extension, without directory paths.
+- Add regression coverage for premature semicolons, directive completion, scalar indexing, preprocessor array dimensions and mod-script integration.
+
 ## 0.2.4 — Declaration, include and array validation
 
 - Treat a function source file as its own declaration when its basename matches the function catalogue source.

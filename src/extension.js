@@ -35,6 +35,8 @@ const { findVariableAt, variableReferenceTokens, renameVariableEdits, codeAction
 const { collectDefinedNames, findDefinedIdentifierRanges, collectFunctionAliases, findFunctionAliasRanges } = require("./define-highlighting");
 /** @type {typeof import("./variable-highlighting")} */
 const { findTypedVariableRanges, findUnusedSymbolRanges } = require("./variable-highlighting");
+/** @type {typeof import("./mod-script-decoration")} */
+const { ModScriptDecorationProvider } = require("./mod-script-decoration");
 /** @type {typeof import("./label-highlighting")} */
 const {
 	findLabelHighlightRanges, findGotoKeywordRanges, findUnusedLabelRanges
@@ -260,18 +262,20 @@ function activate(context) {
 	const workspaceIndex = new WorkspaceIndex(VSCODE, FUNCTION_CATALOG, CONSTANT_CATALOG, parseForWorkspace);
 	const documentCache = new DocumentCacheStore(parseForWorkspace, workspaceIndex, VSCODE);
 	const diagnosticCollection = VSCODE.languages.createDiagnosticCollection("lgc");
+	const modScriptDecorationProvider = new ModScriptDecorationProvider(VSCODE);
+	const modScriptDecorationRegistration = VSCODE.window.registerFileDecorationProvider(modScriptDecorationProvider);
 	const colorDecorations = createColorDecorations(VSCODE.workspace.getConfiguration("lgc.colors"));
 	const diagnosticTimers = new Map();
 	activeState = {
 		workspaceIndex, documentCache, diagnosticCollection, diagnosticTimers,
 		...colorDecorations
 	};
-	context.subscriptions.push(diagnosticCollection, ...Object.values(colorDecorations));
+	context.subscriptions.push(diagnosticCollection, modScriptDecorationProvider, modScriptDecorationRegistration, ...Object.values(colorDecorations));
 	const selector = { language: "lgc", scheme: "file" };
 	context.subscriptions.push(
 		VSCODE.languages.registerDocumentFormattingEditProvider(selector, new FormattingProvider(VSCODE)),
 		VSCODE.languages.registerDocumentRangeFormattingEditProvider(selector, new FormattingProvider(VSCODE)),
-		VSCODE.languages.registerCompletionItemProvider(selector, new CompletionProvider(VSCODE, documentCache), ".", "#"),
+		VSCODE.languages.registerCompletionItemProvider(selector, new CompletionProvider(VSCODE, documentCache), ".", "#", "\"", "/", "\\"),
 		VSCODE.languages.registerHoverProvider(selector, new HoverProvider(VSCODE, documentCache)),
 		VSCODE.languages.registerSignatureHelpProvider(selector, new SignatureHelpProvider(VSCODE, documentCache), "(", ","),
 		VSCODE.languages.registerDefinitionProvider(selector, new DefinitionProvider(VSCODE, workspaceIndex, documentCache)),
@@ -332,11 +336,22 @@ function activate(context) {
 		refreshVisibleDefineHighlights(activeState);
 	}));
 	const fileWatcher = VSCODE.workspace.createFileSystemWatcher("**/*.lgc");
+	const refreshWorkspace = uri => {
+		modScriptDecorationProvider.invalidateScript(uri);
+		workspaceIndex.scheduleRefresh(() => refreshOpenDiagnostics(activeState));
+	};
 	context.subscriptions.push(
 		fileWatcher,
-		fileWatcher.onDidCreate(() => workspaceIndex.scheduleRefresh(() => refreshOpenDiagnostics(activeState))),
-		fileWatcher.onDidChange(() => workspaceIndex.scheduleRefresh(() => refreshOpenDiagnostics(activeState))),
-		fileWatcher.onDidDelete(() => workspaceIndex.scheduleRefresh(() => refreshOpenDiagnostics(activeState)))
+		fileWatcher.onDidCreate(refreshWorkspace),
+		fileWatcher.onDidChange(refreshWorkspace),
+		fileWatcher.onDidDelete(refreshWorkspace)
+	);
+	const modManifestWatcher = VSCODE.workspace.createFileSystemWatcher("**/mod.json");
+	context.subscriptions.push(
+		modManifestWatcher,
+		modManifestWatcher.onDidCreate(uri => modScriptDecorationProvider.invalidateManifest(uri)),
+		modManifestWatcher.onDidChange(uri => modScriptDecorationProvider.invalidateManifest(uri)),
+		modManifestWatcher.onDidDelete(uri => modScriptDecorationProvider.invalidateManifest(uri))
 	);
 	context.subscriptions.push(VSCODE.commands.registerCommand("lgc.formatDocument", () => {
 		const editor = VSCODE.window.activeTextEditor;

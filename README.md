@@ -8,9 +8,11 @@ Language support for Locoland `.lgc` scripts.
 - IntelliSense for the engine API extracted from the supplied `export.lgc`, including function signatures, optional parameters and English hover documentation.
 - Completion and hover data for commonly used helpers from the supplied script set (`basefunctions.lgc`, `ai_functions.lgc`, capture, environment, weather and reinforcement scripts).
 - Workspace indexing of `.lgc` files for user-defined functions and `#define` constants.
+- Preprocessor completion after `#` is limited to the supported `define` and `include` directives.
+- Mod-script support: complete sibling scripts in a mod's `scripts` directory and mark scripts missing from the parent `mod.json` in the Explorer.
 - Signature help, Go To Definition for labels, variables, constants and workspace functions, plus workspace symbol search.
 - Support for `goto` statements and labels; unsupported `continue` statements receive an error diagnostic.
-- Static diagnostics for unsupported `continue` statements and ternary operators, unmatched delimiters, undeclared variables and unknown types, case-sensitive function names and declaration order, function arity and argument types, assignments to explicitly typed variables, non-constant variable initializers, unsupported `int` declarations in `for` headers, invalid comma separators in `for` clauses, duplicate variable/constant declarations, repeated assignment operators, repeated type names in declarations, mixed string/integer addition and likely missing statement semicolons.
+- Static diagnostics for unsupported `continue` statements and ternary operators, unmatched delimiters, undeclared variables and unknown types, case-sensitive function names and declaration order, function arity and argument types, assignments to explicitly typed variables, non-constant variable initializers, unsupported `int` declarations in `for` headers, invalid comma separators in `for` clauses, duplicate variable/constant declarations, repeated assignment operators, repeated type names in declarations, mixed string/integer addition, premature statement terminators inside unfinished expressions, scalar variables used with array indexing and likely missing statement semicolons.
 - Function-name collision diagnostics for duplicate definitions, unsupported overloads and user functions that reuse engine API names. The checker recognizes `#ifndef FunctionName` fallback declarations used by the supplied script library.
 - Scope-aware **F2** renaming for variables, labels, user-defined `#define` constants and user-defined functions. Standard engine API symbols are reserved, and variable and label references follow their lexical or function scope.
 - Snippets for functions, control flow, unit iteration, train iteration and common `Action()` patterns.
@@ -32,6 +34,64 @@ npx @vscode/vsce package --out "./builds"
 ```
 
 The runtime itself uses only the VS Code API and Node.js built-ins.
+
+## Mod script support
+
+When a `.lgc` file is opened from a mod's `scripts` directory:
+
+- `#include` completion suggests other `.lgc` files from that same `scripts` directory.
+- The extension looks for `mod.json` in the directory immediately above `scripts`.
+- The `scripts` array in `mod.json` must list each script by filename, including its `.lgc` extension and without a directory path.
+- A script whose filename is not listed in `mod.json` is marked with a yellow `!` decoration in the VS Code Explorer. The decoration's tooltip explains that the script is not registered in `mod.json`.
+
+For example, with this layout:
+
+```text
+my-mod/
+    mod.json
+    scripts/
+        shuffle_array.lgc
+        glowing_flowers.lgc
+```
+
+the `mod.json` entry should look like this:
+
+```json
+{
+    "scripts": [
+        "shuffle_array.lgc",
+        "glowing_flowers.lgc"
+    ]
+}
+```
+
+The file names are matched as listed; do not include `scripts/` or another path in the array.
+
+### Preprocessor directives and array dimensions (0.2.5)
+
+Only `define` and `include` are offered as directive completions immediately after `#`.
+
+A `#define` declared earlier in the file is available as a compile-time array dimension even when it is not on the first line or is separated from the declaration by blank lines:
+
+```c
+#define COUNT 8
+
+int data[COUNT];
+```
+
+The definition is available to subsequent declarations, including declarations inside functions and nested blocks. A scalar variable cannot be indexed as an array:
+
+```c
+int a;
+a[5] = 10; // error: a is not an array
+```
+
+A semicolon cannot terminate an expression before the expression is complete. For example, the following is diagnosed because the assignment operator starts after the statement has already ended:
+
+```c
+glowing_flower_light_end_vid;
+= GetModVid("glowing_flowers_light_end"); // error
+```
 
 ## Code formatting
 
@@ -114,7 +174,7 @@ The following settings are available under **Locoland Logic Script**. The test c
 | `lgc.analysis.checkArrayDeclarations` | `true` | Require arrays to specify a size or provide an initializer, and require `=` before brace initializers. |
 | `lgc.analysis.checkArrayArguments` | `true` | Require whole arrays to be passed only to typed pointer parameters such as `int *values`; indexed elements remain valid for scalar parameters. |
 | `lgc.analysis.checkFunctionDeclarations` | `true` | Require untyped function declarations and explicitly typed parameters; accept typed pointer parameters and reject `[]` parameter declarators. |
-| `lgc.analysis.checkDuplicateDeclarations` | `true` | Report repeated variable declarations in the same lexical scope and repeated `#define` names in the same preprocessor branch. Nested shadowing remains valid. |
+| `lgc.analysis.checkDuplicateDeclarations` | `true` | Report repeated variable declarations in the same scope, shadowing of declarations in enclosing function blocks and repeated `#define` names in the same preprocessor branch. Sibling blocks and separate functions may use the same local name. |
 | `lgc.analysis.checkRepeatedAssignmentOperators` | `true` | Report adjacent assignment operators such as `value = = expression`. |
 | `lgc.analysis.checkFunctionDeclarationOrder` | `true` | Require a function to be declared before its call; earlier prototypes and `#include`d scripts count. |
 | `lgc.analysis.checkUnknownVariables` | `true` | Report undeclared variables/values, including unknown names in function arguments. |
@@ -200,7 +260,7 @@ for (i = 0; i < 50; i++) { Action(i); }
 for (i = 0, i < 50, i++) { Action(i); } // error: commas are not clause separators
 ```
 
-A variable or `#define` cannot be declared twice in the same lexical/preprocessor branch. A nested block may shadow an outer variable, and mutually exclusive `#ifdef`/`#else` branches may define alternatives with the same name. Assignment syntax must use a single `=` token: `dx = = MapSizeX() / 2;` is an error, while comparisons such as `dx == 0` remain valid. Calls that omit required function arguments are reported as **Errors**; optional arguments remain optional.
+A variable cannot be redeclared in the same function scope or in a nested block that is inside the scope of an existing declaration; sibling blocks and separate functions may reuse a local name. A `#define` cannot be declared twice in the same preprocessor branch, while mutually exclusive `#ifdef`/`#else` branches may define alternatives with the same name. Assignment syntax must use a single `=` token: `dx = = MapSizeX() / 2;` is an error, while comparisons such as `dx == 0` remain valid. Calls that omit required function arguments are reported as **Errors**; optional arguments remain optional.
 
 The new diagnostics can be enabled independently with `lgc.analysis.checkForLoopSeparators`, `lgc.analysis.checkDuplicateDeclarations` and `lgc.analysis.checkRepeatedAssignmentOperators`.
 
@@ -264,7 +324,7 @@ File-scope variables are indexed across the workspace with their declaring sourc
 Run the inline regression suite with `npm test`. To validate every standard level script in a game installation, run:
 
 ```sh
-npm run test:game -- "C:\Games\Locoland"
+npm run test:game -- "D:\Games\OpenLocoland\maps"
 ```
 
 The integration test scans `.lgc` files below folders `l01`–`l20` and prints the script name, line and diagnostic reason for every failure. It does not add game files or previous user-provided maps to the test fixtures.

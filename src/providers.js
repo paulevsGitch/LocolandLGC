@@ -1,5 +1,10 @@
 "use strict";
 
+/** @type {typeof import("fs")} */
+const fs = require("fs");
+/** @type {typeof import("path")} */
+const path = require("path");
+
 /** @type {typeof import("./formatter")} */
 const { formatLgcText } = require("./formatter");
 /** @type {typeof import("./parser")} */
@@ -200,6 +205,102 @@ class FormattingProvider {
 	}
 }
 
+/**
+ * Creates directive completion items when the cursor is in a preprocessor directive name.
+ * Only the two supported LGC directives are offered.
+ *
+ * @param {*} vscode VS Code API namespace.
+ * @param {string} prefix Text before the cursor on the current line.
+ * @param {number} line Current zero-based line.
+ * @param {number} character Cursor character on the line.
+ * @returns {*|null} Completion list for `#define`/`#include`, or `null` outside directive names.
+ */
+function preprocessorDirectiveCompletions(vscode, prefix, line, character) {
+	/** @type {RegExpMatchArray|null} */
+	const match = String(prefix || "").match(/^[ \t]*#[ \t]*([A-Za-z_]*)$/);
+	if (!match) return null;
+	/** @type {string} */
+	const directivePrefix = match[1].toLowerCase();
+	/** @type {number} */
+	const start = prefix.length - match[1].length;
+	/** @type {*} */
+	const range = new vscode.Range(new vscode.Position(line, start), new vscode.Position(line, character));
+	/** @type {Array<*>} */
+	const items = ["define", "include"]
+		.filter(name => !directivePrefix || name.startsWith(directivePrefix))
+		.map(name => {
+			const item = new vscode.CompletionItem(name, vscode.CompletionItemKind.Keyword);
+			item.range = range;
+			item.insertText = name;
+			item.sortText = `0_${name}`;
+			return item;
+		});
+	return new vscode.CompletionList(items, false);
+}
+
+/**
+ * Creates filename completion items for sibling `.lgc` files in a mod's `scripts` folder.
+ * The inserted include path is a basename, relative to the containing script directory.
+ *
+ * @param {*} vscode VS Code API namespace.
+ * @param {*} document Current LGC document.
+ * @param {*} position Cursor position.
+ * @param {string} linePrefix Current line text before the cursor.
+ * @returns {*|null} File completion list for an include argument, or `null` outside one.
+ */
+function modScriptIncludeCompletions(vscode, document, position, linePrefix) {
+	/** @type {RegExpMatchArray|null} */
+	const includeMatch = String(linePrefix || "").match(/^([ \t]*#[ \t]*include[ \t]*)(["<]?)([^">]*)$/i);
+	if (!includeMatch) return null;
+	/** @type {string|undefined} */
+	const scriptPath = document.uri && document.uri.fsPath;
+	if (!scriptPath) return new vscode.CompletionList([], false);
+	/** @type {string} */
+	const scriptDirectory = path.dirname(scriptPath);
+	/** @type {string|null} */
+	let scriptsRoot = null;
+	/** @type {string} */
+	let current = scriptDirectory;
+	while (current && current !== path.dirname(current)) {
+		if (path.basename(current).toLowerCase() === "scripts") {
+			scriptsRoot = current;
+			break;
+		}
+		current = path.dirname(current);
+	}
+	if (!scriptsRoot || includeMatch[3].includes("/") || includeMatch[3].includes("\\")) {
+		return new vscode.CompletionList([], false);
+	}
+	/** @type {string} */
+	const requestedPrefix = includeMatch[3].toLowerCase();
+	/** @type {number} */
+	const start = includeMatch[1].length + includeMatch[2].length;
+	/** @type {*} */
+	const range = new vscode.Range(new vscode.Position(position.line, start), position);
+	/** @type {import("fs").Dirent[]} */
+	let entries;
+	try {
+		entries = fs.readdirSync(scriptDirectory, { withFileTypes: true });
+	} catch (_error) {
+		return new vscode.CompletionList([], false);
+	}
+	/** @type {string} */
+	const currentName = path.basename(scriptPath).toLowerCase();
+	/** @type {Array<*>} */
+	const items = entries
+		.filter(entry => entry.isFile() && entry.name.toLowerCase().endsWith(".lgc") &&
+			entry.name.toLowerCase() !== currentName && entry.name.toLowerCase().startsWith(requestedPrefix))
+		.map(entry => {
+			const item = new vscode.CompletionItem(entry.name, vscode.CompletionItemKind.File);
+			item.detail = "Mod script in the same scripts folder";
+			item.insertText = includeMatch[2] ? entry.name : `"${entry.name}"`;
+			item.range = range;
+			item.sortText = `0_${entry.name.toLowerCase()}`;
+			return item;
+		});
+	return new vscode.CompletionList(items, false);
+}
+
 /** Completion provider for contextual variables, engine APIs, helper functions and constants. */
 class CompletionProvider {
 	/** @param {*} vscode VS Code API namespace. @param {*} documentCache Parsed-document cache. */
@@ -213,6 +314,13 @@ class CompletionProvider {
 	 */
 	provideCompletionItems(document, position) {
 		const vscode = this.vscode;
+		const lineText = document.lineAt(position.line).text;
+		const linePrefix = lineText.slice(0, position.character);
+		const includeCompletions = modScriptIncludeCompletions(vscode, document, position, linePrefix);
+		if (includeCompletions) return includeCompletions;
+		const directiveCompletions = preprocessorDirectiveCompletions(vscode, linePrefix, position.line, position.character);
+		if (directiveCompletions) return directiveCompletions;
+		if (/^[ \t]*#/.test(linePrefix)) return new vscode.CompletionList([], false);
 		const cached = this.documentCache.get(document);
 		const parsed = cached.parsedSource;
 		const functions = cached.functionsMap.get();
@@ -553,5 +661,6 @@ class CodeActionProvider {
 module.exports = {
 	markdownForFunction, completionForFunction, wordRangeAt, currentFunctionAt, documentPositionFromOffset,
 	formatOptionsFor, FormattingProvider, CompletionProvider, HoverProvider, SignatureHelpProvider,
-	DefinitionProvider, WorkspaceSymbolProvider, RenameProvider, CodeActionProvider
+	DefinitionProvider, WorkspaceSymbolProvider, RenameProvider, CodeActionProvider,
+	preprocessorDirectiveCompletions, modScriptIncludeCompletions
 };
