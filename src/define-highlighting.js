@@ -130,9 +130,28 @@ function findFunctionAliasRanges(tokens, aliases) {
 	return [...ranges.values()].sort((left, right) => left.start - right.start);
 }
 
+/**
+ * Finds occurrences of special mod entry-point functions for their dedicated foreground.
+ * Only functions with an implementation in a mod script (or one of its preceding scripts)
+ * are treated as entry points; ordinary functions with similar names outside a mod stay normal.
+ * @param {Array<{type:string,value:string,start:number,end:number}>} tokens Semantic tokens.
+ * @param {Set<string>} visibleModFunctions Special entry points visible in the current mod context.
+ * @returns {Array<{start:number,end:number}>} Identifier ranges for `MapInit` and `MapLoop`.
+ */
+function findModFunctionRanges(tokens, visibleModFunctions = new Set()) {
+	const ranges = [];
+	for (const token of tokens || []) {
+		if (token.type === "identifier" && visibleModFunctions.has(token.value)) {
+			ranges.push({ start: token.start, end: token.end });
+		}
+	}
+	return ranges;
+}
+
 module.exports = {
 	collectDefinedNames,
 	findDefinedIdentifierRanges,
 	collectFunctionAliases,
-	findFunctionAliasRanges
+	findFunctionAliasRanges,
+	findModFunctionRanges
 };

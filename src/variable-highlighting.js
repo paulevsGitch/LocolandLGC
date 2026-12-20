@@ -16,10 +16,11 @@ const { parseIncludeDirectives, isFunctionSourceIncluded } = require("./analyzer
  * @param {import("./models").Token[]} tokens Tokenized document.
  * @param {Map<string, object[]>} workspaceVariableEntries Indexed global declarations.
  * @param {Array<import("./models").GlobalVariableCatalogueEntry>} globalCatalog Standard globals.
+ * @param {Array<{path:string,offset:number}>} [visibilityIncludes] Additional ordered sources, including mod scripts.
  * @returns {{int:Array<{start:number,end:number}>,string:Array<{start:number,end:number}>}} Ranges grouped by primitive type.
  */
-function findTypedVariableRanges(sourceText, parsed, tokens, workspaceVariableEntries = new Map(), globalCatalog = []) {
-	const includes = parseIncludeDirectives(sourceText);
+function findTypedVariableRanges(sourceText, parsed, tokens, workspaceVariableEntries = new Map(), globalCatalog = [], visibilityIncludes = []) {
+	const includes = parseIncludeDirectives(sourceText).concat(visibilityIncludes || []);
 	const globalByName = new Map(globalCatalog.map(item => [item.name, item]));
 	const result = { int: [], string: [] };
 	for (let index = 0; index < tokens.length; index++) {

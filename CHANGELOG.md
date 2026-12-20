@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.6 — Ordered mod scripts and map entry points
+
+- Treat every `.lgc` file under a `scripts` directory as a mod script when `mod.json` exists directly above that directory.
+- Load scripts listed in `mod.json` in manifest order. A mod script sees its own declarations and declarations from earlier entries, but not declarations from later entries; map scripts outside `scripts` see the full ordered mod script set.
+- Check mod-script global variables for name collisions across the complete manifest, including declarations in scripts which load later.
+- Warn when `#include` targets a mod script, since mod scripts are loaded through `mod.json`; the include does not bypass manifest order or expose a later script early.
+- Keep `#include` completion limited to non-mod scripts: current-folder `.lgc` files when outside a mod `scripts` directory, plus standard game scripts under `maps/script` in either context.
+- Highlight mod-defined `MapInit` and `MapLoop` entry points with a configurable warm foreground (`lgc.colors.modFunction`). `MapInit` runs once when a map starts; `MapLoop` runs every frame.
+- Add regression coverage for manifest order, function/global/define visibility, global collisions, mod include warnings, non-mod include completion and special entry-point highlighting.
+
 ## 0.2.5 — Expression checks, preprocessor completion and mod scripts
 
 - Report a statement terminator that appears before an expression is complete, such as a semicolon followed by an assignment operator.

@@ -20,12 +20,16 @@ const { tokenize } = require("./lexer");
 /** @type {typeof import("./refactor")} */
 const {
 	renameVariableEdits, renameDefineEdits, renameFunctionEdits,
+	getModScriptSnapshots, findModGlobalVariableDeclaration, isModGlobalVariableReference,
+	findModFunctionDeclaration, isModFunctionReference, renameModGlobalVariableEdits, renameModFunctionEdits,
 	codeActionsForDiagnostics, findVariableAt
 } = require("./refactor");
 /** @type {typeof import("./analyzer")} */
 const { parseIncludeDirectives, isFunctionSourceIncluded, isConstantVisible } = require("./analyzer");
 /** @type {typeof import("./header-symbols")} */
 const { isAlwaysAvailableSource } = require("./header-symbols");
+/** @type {typeof import("./mod-script-decoration")} */
+const { getModScriptContext } = require("./mod-script-decoration");
 /** @type {Array<import("./models").GlobalVariableCatalogueEntry>} */
 const GLOBAL_VARIABLE_CATALOG = require("../data/global-variables.json");
 
@@ -239,63 +243,71 @@ function preprocessorDirectiveCompletions(vscode, prefix, line, character) {
 }
 
 /**
- * Creates filename completion items for sibling `.lgc` files in a mod's `scripts` folder.
- * The inserted include path is a basename, relative to the containing script directory.
+ * Creates filename completion items for non-mod LGC scripts. Mod scripts are deliberately
+ * excluded because the engine loads them in mod.json order rather than through #include.
  *
  * @param {*} vscode VS Code API namespace.
  * @param {*} document Current LGC document.
  * @param {*} position Cursor position.
  * @param {string} linePrefix Current line text before the cursor.
+ * @param {*} [workspaceIndex] Workspace index supplying standard game script paths.
  * @returns {*|null} File completion list for an include argument, or `null` outside one.
  */
-function modScriptIncludeCompletions(vscode, document, position, linePrefix) {
+function modScriptIncludeCompletions(vscode, document, position, linePrefix, workspaceIndex = null) {
 	/** @type {RegExpMatchArray|null} */
 	const includeMatch = String(linePrefix || "").match(/^([ \t]*#[ \t]*include[ \t]*)(["<]?)([^">]*)$/i);
 	if (!includeMatch) return null;
 	/** @type {string|undefined} */
 	const scriptPath = document.uri && document.uri.fsPath;
 	if (!scriptPath) return new vscode.CompletionList([], false);
+	const currentModContext = getModScriptContext(scriptPath);
+	const isCurrentModScript = Boolean(currentModContext && fs.existsSync(currentModContext.manifestPath));
 	/** @type {string} */
 	const scriptDirectory = path.dirname(scriptPath);
-	/** @type {string|null} */
-	let scriptsRoot = null;
-	/** @type {string} */
-	let current = scriptDirectory;
-	while (current && current !== path.dirname(current)) {
-		if (path.basename(current).toLowerCase() === "scripts") {
-			scriptsRoot = current;
-			break;
-		}
-		current = path.dirname(current);
-	}
-	if (!scriptsRoot || includeMatch[3].includes("/") || includeMatch[3].includes("\\")) {
-		return new vscode.CompletionList([], false);
-	}
 	/** @type {string} */
 	const requestedPrefix = includeMatch[3].toLowerCase();
 	/** @type {number} */
 	const start = includeMatch[1].length + includeMatch[2].length;
 	/** @type {*} */
 	const range = new vscode.Range(new vscode.Position(position.line, start), position);
-	/** @type {import("fs").Dirent[]} */
-	let entries;
-	try {
-		entries = fs.readdirSync(scriptDirectory, { withFileTypes: true });
-	} catch (_error) {
-		return new vscode.CompletionList([], false);
+	/** @type {Map<string,{path:string,detail:string}>} */
+	const candidates = new Map();
+	if (!isCurrentModScript) {
+		try {
+			const entries = fs.readdirSync(scriptDirectory, { withFileTypes: true });
+			for (const entry of entries) {
+				if (!entry.isFile() || !entry.name.toLowerCase().endsWith(".lgc")) continue;
+				const candidatePath = path.join(scriptDirectory, entry.name);
+				if (path.resolve(candidatePath).toLowerCase() === path.resolve(scriptPath).toLowerCase()) continue;
+				const modContext = getModScriptContext(candidatePath);
+				if (modContext && fs.existsSync(modContext.manifestPath)) continue;
+				const includePath = path.relative(scriptDirectory, candidatePath).replace(/\\/g, "/");
+				candidates.set(includePath.toLowerCase(), { path: includePath, detail: "LGC script in the current folder" });
+			}
+		} catch (_error) {
+			// Workspace-indexed game scripts may still be offered if the current folder is unreadable.
+		}
 	}
-	/** @type {string} */
-	const currentName = path.basename(scriptPath).toLowerCase();
+	for (const record of workspaceIndex?.workspaceFileRecords?.values?.() || []) {
+		const source = String(record.source || "").replace(/\\/g, "/");
+		const candidatePath = record.uri && (record.uri.fsPath || record.uri.path);
+		if (!candidatePath || !/(?:^|\/)maps\/script\//i.test(source)) continue;
+		const modContext = getModScriptContext(candidatePath);
+		if (modContext && fs.existsSync(modContext.manifestPath)) continue;
+		if (path.resolve(candidatePath).toLowerCase() === path.resolve(scriptPath).toLowerCase()) continue;
+		const includePath = path.relative(scriptDirectory, candidatePath).replace(/\\/g, "/");
+		candidates.set(includePath.toLowerCase(), { path: includePath, detail: "Standard Locoland game script" });
+	}
 	/** @type {Array<*>} */
-	const items = entries
-		.filter(entry => entry.isFile() && entry.name.toLowerCase().endsWith(".lgc") &&
-			entry.name.toLowerCase() !== currentName && entry.name.toLowerCase().startsWith(requestedPrefix))
+	const items = [...candidates.values()]
+		.filter(entry => !requestedPrefix || entry.path.toLowerCase().startsWith(requestedPrefix))
+		.sort((left, right) => left.path.toLowerCase() < right.path.toLowerCase() ? -1 : left.path.toLowerCase() > right.path.toLowerCase() ? 1 : 0)
 		.map(entry => {
-			const item = new vscode.CompletionItem(entry.name, vscode.CompletionItemKind.File);
-			item.detail = "Mod script in the same scripts folder";
-			item.insertText = includeMatch[2] ? entry.name : `"${entry.name}"`;
+			const item = new vscode.CompletionItem(entry.path, vscode.CompletionItemKind.File);
+			item.detail = entry.detail;
+			item.insertText = includeMatch[2] ? entry.path : `"${entry.path}"`;
 			item.range = range;
-			item.sortText = `0_${entry.name.toLowerCase()}`;
+			item.sortText = `0_${entry.path.toLowerCase()}`;
 			return item;
 		});
 	return new vscode.CompletionList(items, false);
@@ -316,7 +328,8 @@ class CompletionProvider {
 		const vscode = this.vscode;
 		const lineText = document.lineAt(position.line).text;
 		const linePrefix = lineText.slice(0, position.character);
-		const includeCompletions = modScriptIncludeCompletions(vscode, document, position, linePrefix);
+		const includeCompletions = modScriptIncludeCompletions(vscode, document, position, linePrefix,
+			this.documentCache.workspaceIndex);
 		if (includeCompletions) return includeCompletions;
 		const directiveCompletions = preprocessorDirectiveCompletions(vscode, linePrefix, position.line, position.character);
 		if (directiveCompletions) return directiveCompletions;
@@ -329,7 +342,8 @@ class CompletionProvider {
 		const prefix = prefixRange ? document.getText(prefixRange) : "";
 		const offset = document.offsetAt(position);
 		const sourceText = document.getText();
-		const includes = parseIncludeDirectives(sourceText);
+		const includes = parseIncludeDirectives(sourceText).concat(
+			this.documentCache.workspaceIndex?.getVisibleIncludePaths?.(document.uri) || []);
 		const workspaceIndex = this.documentCache.workspaceIndex;
 		const items = [];
 		const addedVariables = new Set();
@@ -426,7 +440,8 @@ class HoverProvider {
 			`**\`${name}\`**\n\nType: \`${variable.type}\`${variable.description ? `\n\n${variable.description}` : ""}`), range);
 		const fn = cached.functionsMap.get().get(name);
 		if (fn) return new vscode.Hover(new vscode.MarkdownString(markdownForFunction(fn)), range);
-		const includes = parseIncludeDirectives(document.getText());
+		const includes = parseIncludeDirectives(document.getText()).concat(
+			this.documentCache.workspaceIndex.getVisibleIncludePaths?.(document.uri) || []);
 		const workspaceEntries = this.documentCache.workspaceIndex.workspaceVariableEntries.get(name) || [];
 		const workspaceVariable = workspaceEntries.find(entry => isAlwaysAvailableSource(entry.source) ||
 			isFunctionSourceIncluded(entry.source, includes, document.offsetAt(position)));
@@ -524,7 +539,8 @@ class DefinitionProvider {
 			}
 		}
 
-		const includes = parseIncludeDirectives(sourceText);
+		const includes = parseIncludeDirectives(sourceText).concat(
+			this.workspaceIndex.getVisibleIncludePaths?.(document.uri) || []);
 		const indexedVariables = this.workspaceIndex.workspaceVariableEntries.get(name) || [];
 		const visibleVariable = indexedVariables.find(item => item && (isAlwaysAvailableSource(item.source) ||
 			isFunctionSourceIncluded(item.source, includes, offset)));
@@ -541,7 +557,10 @@ class DefinitionProvider {
 			if (target) return target;
 		}
 
-		const fn = this.workspaceIndex.workspaceFunctions.get(name);
+		const visibleFunctions = parsed && this.workspaceIndex.makeFunctionMap
+			? this.workspaceIndex.makeFunctionMap?.(parsed, document.uri)
+			: this.workspaceIndex.workspaceFunctions;
+		const fn = visibleFunctions.get(name);
 		if (fn && fn.uri && fn.position !== undefined) return location(fn.uri, fn.position);
 		return null;
 	}
@@ -568,17 +587,77 @@ class WorkspaceSymbolProvider {
 	}
 }
 
-/** F2 rename provider for lexical variables, labels, local #defines and user-defined functions. */
+/** F2 rename provider for local symbols and mod-wide functions/global variables. */
 class RenameProvider {
 	/** @param {*} vscode VS Code API namespace. @param {*} documentCache Parsed-document cache.
 	 * @param {Array<object>} functionCatalog Engine function entries. @param {Array<object>} constantCatalog Engine constants.
+	 * @param {*} [workspaceIndex=null] Workspace index providing ordered mod script declarations.
 	 */
-	constructor(vscode, documentCache, functionCatalog = [], constantCatalog = []) {
+	constructor(vscode, documentCache, functionCatalog = [], constantCatalog = [], workspaceIndex = null) {
 		this.vscode = vscode;
 		this.documentCache = documentCache;
 		this.functionCatalog = functionCatalog;
 		this.constantCatalog = constantCatalog;
+		this.workspaceIndex = workspaceIndex;
 	}
+
+	/**
+	 * Builds the mod-wide source context for the current document and parsed snapshot.
+	 * @param {*} document LGC document.
+	 * @param {import("./models").ParsedSource} parsed Current document parse.
+	 * @returns {{info:object,snapshots:Array<object>,current:object|null}|null} Mod context.
+	 */
+	getModRenameContext(document, parsed) {
+		if (!this.workspaceIndex) return null;
+		const info = this.workspaceIndex.getModScriptInfo(document.uri);
+		if (!info) return null;
+		const snapshots = getModScriptSnapshots(this.workspaceIndex, info, document, parsed);
+		const filePath = document.uri && (document.uri.fsPath || document.uri.path);
+		const key = filePath ? path.resolve(filePath).toLowerCase() : null;
+		return { info, snapshots, current: snapshots.find(item => item.key === key) || null };
+	}
+
+	/**
+	 * Returns the parsed token selected by the editor word range.
+	 * @param {object|null} snapshot Current source snapshot.
+	 * @param {number} offset Source offset.
+	 * @returns {{token:object,index:number}|null} Selected identifier token.
+	 */
+	getSelectedToken(snapshot, offset) {
+		if (!snapshot) return null;
+		const tokens = snapshot.parsed.tokens || [];
+		const index = tokens.findIndex(token => token.start === offset);
+		return index >= 0 ? { token: tokens[index], index } : null;
+	}
+
+	/**
+	 * Resolves whether the selected identifier is a mod-wide global variable or function.
+	 * Local lexical bindings take precedence over mod symbols with the same spelling.
+	 * @param {*} document Current document.
+	 * @param {import("./models").ParsedSource} parsed Current parsed source.
+	 * @param {string} name Selected identifier spelling.
+	 * @param {number} offset Selected token offset.
+	 * @returns {{kind:"variable"|"function",context:object,target:object}|null} Resolved mod symbol.
+	 */
+	resolveModSymbol(document, parsed, name, offset) {
+		const context = this.getModRenameContext(document, parsed);
+		if (!context || !context.current) return null;
+		const local = findVariableAt(parsed, name, offset);
+		if (local && local.scope && local.scope.depth > 0) return null;
+		const selected = this.getSelectedToken(context.current, offset);
+		if (!selected || selected.token.type !== "identifier" || selected.token.value !== name) return null;
+
+		const variableTarget = findModGlobalVariableDeclaration(context.snapshots, name);
+		if (variableTarget && isModGlobalVariableReference(context.current, selected.index, name, variableTarget)) {
+			return { kind: "variable", context, target: variableTarget };
+		}
+		const functionTarget = findModFunctionDeclaration(context.snapshots, name);
+		if (functionTarget && isModFunctionReference(context.current, selected.index, name)) {
+			return { kind: "function", context, target: functionTarget };
+		}
+		return null;
+	}
+
 	/**
 	 * Resolves a selected variable, label, user macro or user function before renaming.
 	 * Standard engine catalogue symbols are intentionally non-renameable.
@@ -597,6 +676,10 @@ class RenameProvider {
 		const parsed = cached.parsedSource;
 		const sourceText = document.getText();
 		if (findLabelAt(sourceText, parsed, name, offset)) return { range, placeholder: name };
+
+		const modSymbol = this.resolveModSymbol(document, parsed, name, offset);
+		if (modSymbol) return { range, placeholder: name };
+
 		if (findVariableAt(parsed, name, offset)) return { range, placeholder: name };
 		if (this.constantCatalog.some(item => item.name === name)) {
 			throw new Error("Standard engine constants cannot be renamed.");
@@ -609,10 +692,12 @@ class RenameProvider {
 		if ((parsed.functions || []).some(fn => fn.name === name && !fn.external && fn.bodyOpenOffset !== null)) {
 			return { range, placeholder: name };
 		}
-		throw new Error("Only variables, parameters, labels, local #define constants and user-defined functions can be renamed in the current file.");
+		throw new Error("Only variables, parameters, labels, local #define constants and user-defined functions can be renamed in the current file or mod.");
 	}
+
 	/**
-	 * Builds a rename edit for the selected user-owned symbol.
+	 * Builds a rename edit for the selected user-owned symbol. Mod-wide functions and global
+	 * variables are replaced across every .lgc file in the mod's scripts directory; local symbols remain lexical.
 	 * @param {*} document LGC text document.
 	 * @param {*} position Cursor position.
 	 * @param {string} newName New identifier spelling.
@@ -628,6 +713,16 @@ class RenameProvider {
 		const sourceText = document.getText();
 		if (findLabelAt(sourceText, parsed, name, offset)) {
 			return renameLabelEdits(this.vscode, parsed, sourceText, document, position, newName);
+		}
+
+		const modSymbol = this.resolveModSymbol(document, parsed, name, offset);
+		if (modSymbol?.kind === "variable") {
+			return renameModGlobalVariableEdits(this.vscode, this.workspaceIndex,
+				modSymbol.context.info, modSymbol.context.snapshots, name, newName);
+		}
+		if (modSymbol?.kind === "function") {
+			return renameModFunctionEdits(this.vscode, this.workspaceIndex,
+				modSymbol.context.snapshots, name, newName);
 		}
 		if (findVariableAt(parsed, name, offset)) return renameVariableEdits(this.vscode, document, parsed, position, newName);
 		const isEngineFunction = this.functionCatalog.some(item => item.name === name);

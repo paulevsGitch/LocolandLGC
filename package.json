@@ -3,7 +3,7 @@
 	"displayName": "Locoland Logic Script",
 	"description": "Language support, IntelliSense and static checks for Locoland .lgc logic scripts.",
 	"icon": "icon.png",
-	"version": "0.2.5",
+	"version": "0.2.6",
 	"publisher": "community",
 	"license": "MIT",
 	"repository": "https://github.com/paulevsGitch/LocolandLGC/tree/main/src",
@@ -23,6 +23,7 @@
 	"main": "./src/extension.js",
 	"activationEvents": [
 		"onLanguage:lgc",
+		"workspaceContains:**/mod.json",
 		"onCommand:lgc.formatDocument",
 		"onCommand:lgc.renameVariable"
 	],
@@ -362,13 +363,18 @@
 					"type": "boolean",
 					"default": true,
 					"description": "Report indexing expressions applied to scalar variables instead of arrays or pointers."
+				},
+				"lgc.colors.modFunction": {
+					"type": "string",
+					"default": "#FFB07C",
+					"description": "Foreground color for special mod entry-point functions MapInit and MapLoop."
 				}
 			}
 		}
 	},
 	"scripts": {
-		"check": "node --check src/extension.js && node --check src/analyzer.js && node --check src/document-model.js && node --check src/document-cache.js && node --check src/workspace-index.js && node --check src/providers.js && node --check src/mod-script-decoration.js && node --check src/refactor.js && node --check src/lexer.js && node --check src/parser.js && node --check src/models.js && node --check src/formatter.js && node --check src/header-symbols.js && node --check src/define-highlighting.js && node --check src/label-highlighting.js && node --check src/variable-highlighting.js && node --check src/lazy.js && node --check src/language-constants.js && node --check src/syntax-checks.js && node --check test/syntax-checks-smoke.js && node --check test/providers-smoke.js && node --check test/catalogue-0.1.7-smoke.js && node --check test/header-and-global-symbols-regression.js && node --check test/game-scripts.js && node --check test/catalogue-header-source-smoke.js && node --check test/constants-source-visibility-smoke.js && node --check test/catalogue-documentation-precedence-smoke.js && node --check test/navigation-smoke.js && node --check test/smoke.js && node --check test/version-0.2.4-regression.js && node --check test/version-0.2.5-regression.js && node --check test/mod-script-decoration-smoke.js",
-		"test": "npm run check && node test/syntax-checks-smoke.js && node test/smoke.js && node test/refactor-smoke.js && node test/providers-smoke.js && node test/semantic-0.1.6-smoke.js && node test/catalogue-0.1.6-smoke.js && node test/catalogue-0.1.7-smoke.js && node test/header-and-global-symbols-regression.js && node test/catalogue-header-source-smoke.js && node test/constants-source-visibility-smoke.js && node test/catalogue-documentation-precedence-smoke.js && node test/navigation-smoke.js && node test/version-0.2.4-regression.js && node test/version-0.2.5-regression.js && node test/mod-script-decoration-smoke.js",
+		"check": "node --check src/extension.js && node --check src/analyzer.js && node --check src/document-model.js && node --check src/document-cache.js && node --check src/workspace-index.js && node --check src/providers.js && node --check src/mod-script-decoration.js && node --check src/mod-script-rename.js && node --check src/refactor.js && node --check src/lexer.js && node --check src/parser.js && node --check src/models.js && node --check src/formatter.js && node --check src/header-symbols.js && node --check src/define-highlighting.js && node --check src/label-highlighting.js && node --check src/variable-highlighting.js && node --check src/lazy.js && node --check src/language-constants.js && node --check src/syntax-checks.js && node --check test/syntax-checks-smoke.js && node --check test/providers-smoke.js && node --check test/catalogue-0.1.7-smoke.js && node --check test/header-and-global-symbols-regression.js && node --check test/game-scripts.js && node --check test/catalogue-header-source-smoke.js && node --check test/constants-source-visibility-smoke.js && node --check test/catalogue-documentation-precedence-smoke.js && node --check test/navigation-smoke.js && node --check test/smoke.js && node --check test/version-0.2.4-regression.js && node --check test/version-0.2.5-regression.js && node --check test/mod-script-decoration-smoke.js && node --check test/version-0.2.6-mod-scripts-regression.js && node --check test/mod-script-refactor-smoke.js",
+		"test": "npm run check && node test/syntax-checks-smoke.js && node test/smoke.js && node test/refactor-smoke.js && node test/providers-smoke.js && node test/semantic-0.1.6-smoke.js && node test/catalogue-0.1.6-smoke.js && node test/catalogue-0.1.7-smoke.js && node test/header-and-global-symbols-regression.js && node test/catalogue-header-source-smoke.js && node test/constants-source-visibility-smoke.js && node test/catalogue-documentation-precedence-smoke.js && node test/navigation-smoke.js && node test/version-0.2.4-regression.js && node test/version-0.2.5-regression.js && node test/mod-script-decoration-smoke.js && node test/version-0.2.6-mod-scripts-regression.js && node test/mod-script-refactor-smoke.js",
 		"test:game": "node test/game-scripts.js"
 	}
 }

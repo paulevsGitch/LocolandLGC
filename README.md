@@ -9,7 +9,7 @@ Language support for Locoland `.lgc` scripts.
 - Completion and hover data for commonly used helpers from the supplied script set (`basefunctions.lgc`, `ai_functions.lgc`, capture, environment, weather and reinforcement scripts).
 - Workspace indexing of `.lgc` files for user-defined functions and `#define` constants.
 - Preprocessor completion after `#` is limited to the supported `define` and `include` directives.
-- Mod-script support: complete sibling scripts in a mod's `scripts` directory and mark scripts missing from the parent `mod.json` in the Explorer.
+- Mod-script support: load scripts in `mod.json` order, check cross-script global collisions, flag manual includes of mod scripts and mark unregistered scripts in the Explorer.
 - Signature help, Go To Definition for labels, variables, constants and workspace functions, plus workspace symbol search.
 - Support for `goto` statements and labels; unsupported `continue` statements receive an error diagnostic.
 - Static diagnostics for unsupported `continue` statements and ternary operators, unmatched delimiters, undeclared variables and unknown types, case-sensitive function names and declaration order, function arity and argument types, assignments to explicitly typed variables, non-constant variable initializers, unsupported `int` declarations in `for` headers, invalid comma separators in `for` clauses, duplicate variable/constant declarations, repeated assignment operators, repeated type names in declarations, mixed string/integer addition, premature statement terminators inside unfinished expressions, scalar variables used with array indexing and likely missing statement semicolons.
@@ -18,7 +18,7 @@ Language support for Locoland `.lgc` scripts.
 - Snippets for functions, control flow, unit iteration, train iteration and common `Action()` patterns.
 - Configurable source formatting for whole documents and selected ranges, with indentation, brace placement, operator spacing, parenthesis spacing, comma spacing, blank-line and `switch` label options. Array initializers with fewer than 50 elements stay on one line; larger arrays wrap after each 20 elements. Formatting preserves string literals, comments and preprocessor directives.
 - Context-ranked variable completion: local variables and parameters first, then current-script symbols, included scripts, standard globals and engine constants.
-- Separate configurable foreground colours for `int` and `string` variables and parameters.
+- Separate configurable foreground colours for `int` and `string` variables and parameters, plus special mod entry points `MapInit` and `MapLoop`.
 
 ## Install from source
 
@@ -37,12 +37,16 @@ The runtime itself uses only the VS Code API and Node.js built-ins.
 
 ## Mod script support
 
-When a `.lgc` file is opened from a mod's `scripts` directory:
+A folder is treated as a mod when it contains both `mod.json` and a `scripts` directory at the same level. Every `.lgc` file inside that `scripts` directory is treated as a mod script. The manifest controls which scripts are loaded and their order:
 
-- `#include` completion suggests other `.lgc` files from that same `scripts` directory.
-- The extension looks for `mod.json` in the directory immediately above `scripts`.
 - The `scripts` array in `mod.json` must list each script by filename, including its `.lgc` extension and without a directory path.
-- A script whose filename is not listed in `mod.json` is marked with a yellow `!` decoration in the VS Code Explorer. The decoration's tooltip explains that the script is not registered in `mod.json`.
+- Scripts are loaded in the exact order in the manifest. A mod script sees its own declarations and declarations from scripts listed before it; declarations from later scripts are not visible yet.
+- A map or other LGC script elsewhere inside the same mod folder sees declarations from all listed scripts in manifest order.
+- Global variables declared by different mod scripts are checked for collisions because all mod scripts share one global namespace.
+- `#include` of a mod script is reported as a warning. Mod scripts are loaded through `mod.json` and should not be included manually; a manual include cannot make a later manifest script visible early.
+- `#include` completion does not offer mod scripts. It offers `.lgc` files from the current folder when the current file is outside a mod `scripts` directory, and standard game scripts under `maps/script` from either context.
+- A `.lgc` file inside `scripts` that is not listed in `mod.json` is marked with a yellow `!` decoration in the VS Code Explorer. The decoration's tooltip explains that the script is not registered in `mod.json`.
+- A mod script can define `MapInit()` and `MapLoop()`. The game calls `MapInit()` once when the map starts and calls `MapLoop()` every frame. These entry points use a separate configurable peach foreground colour.
 
 For example, with this layout:
 
@@ -139,6 +143,7 @@ Semantic syntax colours are configurable independently of the editor theme defau
 | `lgc.colors.goto` | `#d63fb5` | Foreground colour for `goto` keywords. |
 | `lgc.colors.label` | `#ff95e8` | Foreground colour for label declarations and `goto` targets. |
 | `lgc.colors.unusedLabel` | `#808080` | Foreground colour for labels without incoming `goto` statements. |
+| `lgc.colors.modFunction` | `#FFB07C` | Foreground colour for mod entry-point functions `MapInit` and `MapLoop`. |
 
 Example configuration using Allman braces and tabs:
 
@@ -340,3 +345,11 @@ The checker includes a small verified catalogue of game globals in `data/global-
 An array must declare its size or provide an initializer, for example `int rails[2];` or `int rails[] = { 0, 1 };`. Brace initialization requires `=`. Any function, including a user-defined function, may receive an entire array when the corresponding parameter is declared as a typed pointer such as `int *values`. The analyzer rejects passing an array to a scalar parameter and rejects passing a known scalar value to a pointer parameter. Array-parameter syntax such as `int values[]` is not accepted; use `int *values`. Standard API parameters use the same explicit pointer metadata in `data/functions.json`.
 
 Function definitions do not declare a return type. Every declared function parameter must have an explicit scalar type. Empty assignments and empty `if`, `while` or `switch` conditions are errors; `for (;;)` remains valid.
+
+## Ordered mod scripts and map callbacks (0.2.6)
+
+The mod manifest defines a shared, ordered script set. The first listed script can use its own declarations only; each later script can use declarations from earlier entries and its own file. A map script outside the `scripts` directory can use declarations from every manifest entry. The order affects functions, global variables and `#define` constants.
+
+Global variables declared in multiple mod scripts are diagnosed as collisions. A `#include` that resolves to a mod script is warned because `mod.json` is the supported loading mechanism. Include completion offers only non-mod scripts: files in the current folder and standard game scripts from `maps/script`.
+
+`MapInit()` and `MapLoop()` are optional mod entry points. The game calls `MapInit()` once at map startup and `MapLoop()` once per frame. Their foreground colour is configured with `lgc.colors.modFunction` (default `#FFB07C`).

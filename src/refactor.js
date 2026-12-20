@@ -2,6 +2,8 @@
 
 /** @type {typeof import("./lexer")} */
 const { tokenize } = require("./lexer");
+/** @type {typeof import("path")} */
+const path = require("path");
 /** @type {typeof import("./parser")} */
 const { resolveVariable } = require("./parser");
 /** @type {typeof import("./language-constants")} */
@@ -181,6 +183,335 @@ function validateRenameName(newName) {
 	}
 }
 
+
+
+/**
+ * Returns parsed snapshots for every .lgc file in the mod's scripts directory.
+ * Manifest-listed files retain their declared order; unlisted helper files follow them.
+ * The active document snapshot replaces its indexed version so unsaved edits are respected.
+ * @param {*} workspaceIndex Current workspace declaration index.
+ * @param {object} modInfo Mod metadata returned by `getModScriptInfo`.
+ * @param {*} activeDocument Document where F2 was invoked.
+ * @param {import("./models").ParsedSource} activeParsed Current parsed document.
+ * @returns {Array<{key:string,uri:*,text:string,parsed:import("./models").ParsedSource,isModScript:boolean}>} Mod source snapshots.
+ */
+function getModScriptSnapshots(workspaceIndex, modInfo, activeDocument, activeParsed) {
+	/** @type {string|undefined} */
+	const activePath = activeDocument && activeDocument.uri && (activeDocument.uri.fsPath || activeDocument.uri.path);
+	/** @type {string|null} */
+	const activeKey = activePath ? path.resolve(activePath).toLowerCase() : null;
+	/** @type {Array<{key:string,uri:*,text:string,parsed:import("./models").ParsedSource}>} */
+	const snapshots = [];
+	/** @type {Set<string>} */
+	const added = new Set();
+	/** @type {Map<string,*>} */
+	const openDocuments = new Map();
+	for (const document of workspaceIndex.vscode?.workspace?.textDocuments || []) {
+		/** @type {string|undefined} */
+		const openPath = document.uri && (document.uri.fsPath || document.uri.path);
+		if (openPath) openDocuments.set(path.resolve(openPath).toLowerCase(), document);
+	}
+	/**
+	 * Adds a live snapshot when the document is open; otherwise it uses the indexed source.
+	 * @param {string} key Canonical lower-case path.
+	 * @param {*} uri Source URI.
+	 * @param {string} text Source text.
+	 * @param {import("./models").ParsedSource} parsed Parsed source model.
+	 * @param {boolean} [isModScript=true] Whether declarations in this file are eligible as mod declarations.
+	 * @returns {void} Appends one snapshot when it has not been added already.
+	 */
+	const addSnapshot = (key, uri, text, parsed, isModScript = true) => {
+		if (!key || !uri || !parsed || added.has(key)) return;
+		added.add(key);
+		snapshots.push({ key, uri, text: String(text || ""), parsed, isModScript });
+	};
+	/**
+	 * Selects the freshest parsed source for an indexed or opened mod script.
+	 * @param {string} key Canonical lower-case path.
+	 * @param {*} indexed Indexed workspace file record.
+	 * @returns {{uri:*,text:string,parsed:import("./models").ParsedSource}|null} Fresh source snapshot.
+	 */
+	const freshRecord = (key, indexed) => {
+		/** @type {*} */
+		const openDocument = openDocuments.get(key);
+		if (!openDocument) return indexed || null;
+		if (activeKey === key) {
+			return { uri: activeDocument.uri, text: activeDocument.getText(), parsed: activeParsed };
+		}
+		/** @type {string} */
+		const text = openDocument.getText();
+		/** @type {import("./models").ParsedSource} */
+		const parsed = workspaceIndex.parseDocument(text, openDocument.uri,
+			uri => workspaceIndex.vscode.workspace.asRelativePath(uri, false));
+		return { uri: openDocument.uri, text, parsed };
+	};
+
+	// Manifest-listed files retain their game load order at the start of the snapshot list.
+	for (const script of modInfo?.scripts || []) {
+		/** @type {string} */
+		const key = script.canonicalPath || path.resolve(script.path).toLowerCase();
+		/** @type {{uri:*,text:string,parsed:import("./models").ParsedSource}|null} */
+		const record = freshRecord(key, workspaceIndex.workspaceFileRecords.get(key));
+		if (record) addSnapshot(key, record.uri, record.text, record.parsed);
+	}
+
+	// Every .lgc inside the mod's scripts folder is a mod script for refactoring, including
+	// helper files that have not yet been added to the manifest. They are appended after the
+	// declared list because they are not part of the engine's ordered load sequence.
+	/** @type {string} */
+	const scriptsRoot = path.resolve(modInfo.scriptsDirectory).toLowerCase();
+	for (const [key, indexed] of workspaceIndex.workspaceFileRecords) {
+		/** @type {string|undefined} */
+		const filePath = indexed.uri && (indexed.uri.fsPath || indexed.uri.path);
+		if (!filePath || path.extname(filePath).toLowerCase() !== ".lgc") continue;
+		/** @type {string} */
+		const relative = path.relative(scriptsRoot, path.resolve(filePath).toLowerCase());
+		if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative) || added.has(key)) continue;
+		/** @type {{uri:*,text:string,parsed:import("./models").ParsedSource}|null} */
+		const record = freshRecord(key, indexed);
+		if (record) addSnapshot(key, record.uri, record.text, record.parsed);
+	}
+	if (activeKey && !added.has(activeKey) && activePath && path.extname(activePath).toLowerCase() === ".lgc") {
+		/** @type {string} */
+		const modRoot = path.resolve(modInfo.modDirectory).toLowerCase();
+		/** @type {string} */
+		const relative = path.relative(modRoot, path.resolve(activePath).toLowerCase());
+		if (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) {
+			/** @type {string} */
+			const scriptsRelative = path.relative(scriptsRoot, path.resolve(activePath).toLowerCase());
+			/** @type {boolean} */
+			const isModScript = scriptsRelative !== ".." && !scriptsRelative.startsWith(`..${path.sep}`) && !path.isAbsolute(scriptsRelative);
+			addSnapshot(activeKey, activeDocument.uri, activeDocument.getText(), activeParsed, isModScript);
+		}
+	}
+	return snapshots;
+}
+
+/**
+ * Resolves the unique file-scope variable declaration with the requested name in the mod.
+ * Duplicate global declarations are considered ambiguous and cannot be safely refactored.
+ * @param {Array<object>} snapshots Ordered mod script snapshots.
+ * @param {string} name Variable identifier.
+ * @returns {{snapshot:object,declaration:import("./models").VariableDeclaration}|null} Target declaration.
+ */
+function findModGlobalVariableDeclaration(snapshots, name) {
+	/** @type {Array<{snapshot:object,declaration:import("./models").VariableDeclaration}>} */
+	const declarations = [];
+	for (const snapshot of snapshots) {
+		if (snapshot.isModScript === false) continue;
+		for (const declaration of snapshot.parsed.variables.get(name) || []) {
+			if (declaration.scope && declaration.scope.depth === 0 && !declaration.isParameter) {
+				declarations.push({ snapshot, declaration });
+			}
+		}
+	}
+	if (declarations.length > 1) {
+		throw new Error(`The global variable '${name}' is declared more than once in this mod and cannot be renamed safely.`);
+	}
+	return declarations[0] || null;
+}
+
+/**
+ * Returns whether one token can refer to a mod-wide global variable instead of another symbol.
+ * Local bindings, function names/calls, labels and preprocessor directives are excluded.
+ * @param {object} snapshot Mod script source snapshot.
+ * @param {number} tokenIndex Index in the parsed token stream.
+ * @param {string} name Target variable name.
+ * @param {{snapshot:object,declaration:import("./models").VariableDeclaration}} target Resolved declaration.
+ * @returns {boolean} Whether the token is a reference to the global variable.
+ */
+function isModGlobalVariableReference(snapshot, tokenIndex, name, target) {
+	/** @type {import("./models").Token[]} */
+	const tokens = snapshot.parsed.tokens || [];
+	/** @type {import("./models").Token|undefined} */
+	const token = tokens[tokenIndex];
+	if (!token || token.type !== "identifier" || token.value !== name) return false;
+	/** @type {import("./models").Token|undefined} */
+	const previous = tokens[tokenIndex - 1];
+	/** @type {import("./models").Token|undefined} */
+	const next = tokens[tokenIndex + 1];
+	if (next && (next.value === "(" || next.value === ":")) return false;
+	if (previous && (previous.value === "goto" || previous.value === "." || previous.value === "->")) return false;
+	if ((snapshot.parsed.declarationPositions || new Set()).has(token.start)) return false;
+	if ((snapshot.parsed.functions || []).some(fn => fn.offset === token.start)) return false;
+	/** @type {string} */
+	const line = (snapshot.text.split(/\r?\n/)[token.line] || "").trimStart();
+	if (line.startsWith("#")) return false;
+	if (snapshot.parsed.constants && snapshot.parsed.constants.has(name)) return false;
+
+	/** @type {import("./models").VariableDeclaration[]} */
+	const declarations = snapshot.parsed.variables.get(name) || [];
+	/** @type {import("./models").VariableDeclaration|undefined} */
+	const declarationAtToken = declarations.find(item => item.token && item.token.start === token.start);
+	if (declarationAtToken) {
+		return snapshot.key === target.snapshot.key && declarationAtToken === target.declaration;
+	}
+	/** @type {import("./models").VariableDeclaration|null} */
+	const binding = resolveVariable(snapshot.parsed.variables, name, token.start);
+	if (binding) {
+		return snapshot.key === target.snapshot.key && binding === target.declaration;
+	}
+	return true;
+}
+
+/**
+ * Creates a workspace edit for a mod-wide global variable and all unshadowed references.
+ * Renaming is available from any manifest script, regardless of the declaration order.
+ * @param {*} vscode VS Code API namespace.
+ * @param {*} workspaceIndex Workspace declaration index.
+ * @param {object} modInfo Mod metadata.
+ * @param {Array<object>} snapshots Manifest-ordered mod script snapshots.
+ * @param {string} name Existing symbol name.
+ * @param {string} newName Requested identifier.
+ * @returns {*} Workspace edit spanning every affected mod script.
+ */
+function renameModGlobalVariableEdits(vscode, workspaceIndex, modInfo, snapshots, name, newName) {
+	validateRenameName(newName);
+	const target = findModGlobalVariableDeclaration(snapshots, name);
+	if (!target) throw new Error(`No mod-wide global variable named '${name}' was found.`);
+	if (newName !== name) {
+		for (const snapshot of snapshots) {
+			if ((snapshot.parsed.variables.get(newName) || []).length ||
+				(snapshot.parsed.functions || []).some(fn => fn.name === newName) ||
+				snapshot.parsed.constants?.has(newName)) {
+				throw new Error(`The name '${newName}' is already used in this mod.`);
+			}
+		}
+		if (isReservedEngineName(newName, workspaceIndex.functionCatalog || [], workspaceIndex.constantCatalog || [])) {
+			throw new Error(`The name '${newName}' is reserved by the engine.`);
+		}
+	}
+
+	/** @type {*} */
+	const edit = new vscode.WorkspaceEdit();
+	for (const snapshot of snapshots) {
+		/** @type {import("./models").Token[]} */
+		const tokens = snapshot.parsed.tokens || [];
+		for (let index = 0; index < tokens.length; index++) {
+			if (!isModGlobalVariableReference(snapshot, index, name, target)) continue;
+			/** @type {import("./models").Token} */
+			const token = tokens[index];
+			/** @type {{line:number,character:number}} */
+			const start = sourcePositionAt(snapshot.text, token.start);
+			/** @type {{line:number,character:number}} */
+			const end = sourcePositionAt(snapshot.text, token.end);
+			edit.replace(snapshot.uri,
+				new vscode.Range(new vscode.Position(start.line, start.character), new vscode.Position(end.line, end.character)), newName);
+		}
+	}
+	return edit;
+}
+
+/**
+ * Returns whether a token is a function declaration, call or right-hand alias in a #define.
+ * @param {object} snapshot Mod script snapshot.
+ * @param {number} tokenIndex Parsed token index.
+ * @param {string} name Function identifier.
+ * @returns {boolean} Whether the token refers to the function.
+ */
+function isModFunctionReference(snapshot, tokenIndex, name) {
+	/** @type {import("./models").Token[]} */
+	const tokens = snapshot.parsed.tokens || [];
+	/** @type {import("./models").Token|undefined} */
+	const token = tokens[tokenIndex];
+	if (!token || token.type !== "identifier" || token.value !== name) return false;
+	if ((snapshot.parsed.declarationPositions || new Set()).has(token.start) ||
+		(snapshot.parsed.functions || []).some(fn => fn.offset === token.start)) return true;
+	if (tokens[tokenIndex + 1]?.value === "(") return true;
+	/** @type {import("./models").Token[]} */
+	const lineTokens = tokens.filter(item => item.line === token.line);
+	/** @type {number} */
+	const defineIndex = lineTokens.findIndex(item => item.value === "define");
+	if (defineIndex >= 0) {
+		/** @type {number} */
+		const localIndex = lineTokens.findIndex(item => item.start === token.start);
+		return localIndex > defineIndex + 1;
+	}
+	return false;
+}
+
+/**
+ * Resolves a unique user-defined mod function from a declaration, call or macro alias.
+ * @param {Array<object>} snapshots Manifest-ordered mod script snapshots.
+ * @param {string} name Function identifier.
+ * @returns {{snapshot:object,fn:object}|null} Resolved function definition.
+ */
+function findModFunctionDeclaration(snapshots, name) {
+	/** @type {Array<{snapshot:object,fn:object}>} */
+	const declarations = [];
+	for (const snapshot of snapshots) {
+		if (snapshot.isModScript === false) continue;
+		for (const fn of snapshot.parsed.functions || []) {
+			if (fn.name === name && !fn.external && fn.bodyOpenOffset !== null && fn.bodyOpenOffset !== undefined) {
+				declarations.push({ snapshot, fn });
+			}
+		}
+	}
+	if (declarations.length > 1) {
+		throw new Error(`The function '${name}' is defined more than once in this mod and cannot be renamed safely.`);
+	}
+	return declarations[0] || null;
+}
+
+/**
+ * Creates a workspace edit for a mod-wide function definition and its calls/aliases.
+ * @param {*} vscode VS Code API namespace.
+ * @param {*} workspaceIndex Workspace declaration index.
+ * @param {Array<object>} snapshots Manifest-ordered mod script snapshots.
+ * @param {string} name Existing function name.
+ * @param {string} newName Requested identifier.
+ * @returns {*} Workspace edit spanning every affected mod script.
+ */
+function renameModFunctionEdits(vscode, workspaceIndex, snapshots, name, newName) {
+	validateRenameName(newName);
+	const target = findModFunctionDeclaration(snapshots, name);
+	if (!target) throw new Error(`No user-defined mod function named '${name}' was found.`);
+	if (newName !== name) {
+		for (const snapshot of snapshots) {
+			if ((snapshot.parsed.functions || []).some(fn => fn.name === newName) ||
+				(snapshot.parsed.variables.get(newName) || []).length || snapshot.parsed.constants?.has(newName)) {
+				throw new Error(`The name '${newName}' is already used in this mod.`);
+			}
+		}
+		if (isReservedEngineName(newName, workspaceIndex.functionCatalog || [], workspaceIndex.constantCatalog || [])) {
+			throw new Error(`The name '${newName}' is reserved by the engine.`);
+		}
+	}
+
+	/** @type {*} */
+	const edit = new vscode.WorkspaceEdit();
+	for (const snapshot of snapshots) {
+		/** @type {import("./models").Token[]} */
+		const tokens = snapshot.parsed.tokens || [];
+		for (let index = 0; index < tokens.length; index++) {
+			if (!isModFunctionReference(snapshot, index, name)) continue;
+			/** @type {import("./models").Token} */
+			const token = tokens[index];
+			/** @type {{line:number,character:number}} */
+			const start = sourcePositionAt(snapshot.text, token.start);
+			/** @type {{line:number,character:number}} */
+			const end = sourcePositionAt(snapshot.text, token.end);
+			edit.replace(snapshot.uri,
+				new vscode.Range(new vscode.Position(start.line, start.character), new vscode.Position(end.line, end.character)), newName);
+		}
+	}
+	return edit;
+}
+
+/**
+ * Converts a UTF-16 source offset into a zero-based line and character position.
+ * @param {string} text Full source text.
+ * @param {number} offset Source offset.
+ * @returns {{line:number,character:number}} Zero-based position.
+ */
+function sourcePositionAt(text, offset) {
+	/** @type {string} */
+	const before = text.slice(0, offset);
+	/** @type {number} */
+	const line = (before.match(/\n/g) || []).length;
+	return { line, character: before.length - before.lastIndexOf("\n") - 1 };
+}
+
 /**
  * Offers a Quick Fix that splits a safe local initializer into declaration and assignment.
  * Only one simple, non-static, non-array declarator is edited; multi-declarator statements,
@@ -243,5 +574,7 @@ module.exports = {
 	renameDefineEdits,
 	renameFunctionEdits,
 	validateRenameName,
+	getModScriptSnapshots, findModGlobalVariableDeclaration, isModGlobalVariableReference,
+	renameModGlobalVariableEdits, findModFunctionDeclaration, isModFunctionReference, renameModFunctionEdits,
 	codeActionsForDiagnostics
 };

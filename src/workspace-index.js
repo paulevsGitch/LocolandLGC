@@ -88,6 +88,96 @@ function resolveIncludedFilePath(includingFilePath, includePath, workspaceFolder
 }
 
 /**
+ * Finds a mod root for a file when the root contains both `mod.json` and `scripts/`.
+ * A mod may contain maps and other LGC files outside `scripts`; those files still belong
+ * to the same mod compilation context and must see the scripts listed in its manifest.
+ * @param {string} filePath Absolute or relative path to an LGC file.
+ * @returns {{modDirectory:string,scriptsDirectory:string,manifestPath:string}|null} Mod paths, or null outside a mod.
+ */
+function findModRootForPath(filePath) {
+	if (!filePath) return null;
+	let current = path.dirname(path.resolve(filePath));
+	while (current && current !== path.dirname(current)) {
+		const manifestPath = path.join(current, "mod.json");
+		const scriptsDirectory = path.join(current, "scripts");
+		try {
+			if (fs.statSync(manifestPath).isFile() && fs.statSync(scriptsDirectory).isDirectory()) {
+				return { modDirectory: current, scriptsDirectory, manifestPath };
+			}
+		} catch (_error) {
+			// This ancestor is not a mod root; continue walking upwards.
+		}
+		current = path.dirname(current);
+	}
+	return null;
+}
+
+/**
+ * Reads a mod's ordered script list. Manifest entries are filenames, not paths, and must
+ * include the `.lgc` extension. Invalid or missing entries are ignored without reordering.
+ * @param {{modDirectory:string,scriptsDirectory:string,manifestPath:string}} context Mod root paths.
+ * @param {*} vscode VS Code API namespace used to create file URIs.
+ * @param {*} workspace Workspace API for workspace-relative source paths.
+ * @returns {{modDirectory:string,scriptsDirectory:string,manifestPath:string,scripts:Array<{name:string,path:string,canonicalPath:string,source:string,uri:*}>}} Ordered mod record.
+ */
+function readModScriptRecord(context, vscode, workspace) {
+	/** @type {Array<{name:string,path:string,canonicalPath:string,source:string,uri:*}>} */
+	const scripts = [];
+	/** @type {Set<string>} */
+	const seen = new Set();
+	try {
+		const manifest = JSON.parse(fs.readFileSync(context.manifestPath, "utf8"));
+		const declared = manifest && Array.isArray(manifest.scripts) ? manifest.scripts : [];
+		for (const value of declared) {
+			if (typeof value !== "string") continue;
+			const name = value.trim();
+			if (!name || path.basename(name) !== name || path.extname(name).toLowerCase() !== ".lgc") continue;
+			const requestedPath = path.join(context.scriptsDirectory, name);
+			const scriptPath = resolveCaseInsensitiveFilePath(requestedPath) || requestedPath;
+			const canonicalPath = path.resolve(scriptPath).toLowerCase();
+			if (seen.has(canonicalPath)) continue;
+			seen.add(canonicalPath);
+			const uri = vscode.Uri && typeof vscode.Uri.file === "function"
+				? vscode.Uri.file(scriptPath)
+				: { fsPath: scriptPath, path: scriptPath, toString: () => `file://${scriptPath.replace(/\\/g, "/")}` };
+			const source = String(workspace.asRelativePath(uri, false) || scriptPath)
+				.replace(/\\/g, "/").replace(/^\.\//, "");
+			scripts.push({ name, path: scriptPath, canonicalPath, source, uri });
+		}
+	} catch (_error) {
+		// Invalid manifests expose no ordered scripts; ordinary workspace indexing can continue.
+	}
+	return {
+		modDirectory: path.resolve(context.modDirectory),
+		modDirectoryKey: path.resolve(context.modDirectory).toLowerCase(),
+		scriptsDirectory: path.resolve(context.scriptsDirectory),
+		manifestPath: path.resolve(context.manifestPath),
+		scripts
+	};
+}
+
+/**
+ * Checks whether a path is equal to a directory or is located below it.
+ * @param {string} filePath Candidate file path.
+ * @param {string} directory Directory path.
+ * @returns {boolean} Whether the candidate belongs to the directory tree.
+ */
+function isPathInsideDirectory(filePath, directory) {
+	const relative = path.relative(path.resolve(directory), path.resolve(filePath));
+	return relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative));
+}
+
+/**
+ * Case-insensitive variant used with canonical paths stored in the workspace include graph.
+ * @param {string} filePath Candidate file path.
+ * @param {string} directory Directory path.
+ * @returns {boolean} Whether the candidate belongs to the directory tree, ignoring path casing.
+ */
+function isPathInsideDirectoryCaseInsensitive(filePath, directory) {
+	return isPathInsideDirectory(String(filePath || "").toLowerCase(), String(directory || "").toLowerCase());
+}
+
+/**
  Stops pending workspace indexing and releases its file watcher resources.
  * directory and matches the basename of its bundled catalogue source. Requiring the actual
  * maps/script path prevents a level-local file named `export.lgc` from replacing an API entry.
@@ -212,9 +302,11 @@ function createFunctionMap(parsed, functionCatalog = [], workspaceFunctions = ne
  * @param {import("./models").ParsedSource} parsed Current document parse.
  * @param {Array<object>} [constantCatalog=[]] Bundled engine constants.
  * @param {Map<string, import("./models").LgcConstant|import("./models").LgcConstant[]>} [workspaceConstants] Workspace definitions grouped by name.
+ * @param {Array<{path:string,offset:number}>} [visibilityIncludes=[]] Ordered sources visible to the current document.
+ * @param {Set<number>} [excludedIncludeOffsets] Direct include offsets that must not affect symbol visibility.
  * @returns {Map<string, import("./models").LgcConstant>} Merged constant map.
  */
-function createConstantMap(parsed, constantCatalog = [], workspaceConstants = new Map(), visibilityIncludes = []) {
+function createConstantMap(parsed, constantCatalog = [], workspaceConstants = new Map(), visibilityIncludes = [], excludedIncludeOffsets = new Set()) {
 	const result = new Map();
 	const catalogueByName = new Map();
 	for (const item of constantCatalog) {
@@ -222,7 +314,9 @@ function createConstantMap(parsed, constantCatalog = [], workspaceConstants = ne
 		result.set(constant.name, constant);
 		catalogueByName.set(constant.name, constant);
 	}
-	const includes = parseIncludeDirectives(parsed.text || "").concat(visibilityIncludes || []);
+	const includes = parseIncludeDirectives(parsed.text || "")
+		.filter(include => !excludedIncludeOffsets.has(include.offset))
+		.concat(visibilityIncludes || []);
 	for (const [name, indexedItems] of workspaceConstants) {
 		const items = Array.isArray(indexedItems) ? indexedItems : [indexedItems];
 		let visible = null;
@@ -275,6 +369,8 @@ class WorkspaceIndex {
 		this.workspaceIncludeParents = new Map();
 		/** @type {Map<string, Array<{targetPath:string,offset:number,path:string}>>} */
 		this.workspaceIncludeGraph = new Map();
+		/** @type {Map<string, {modDirectory:string,scriptsDirectory:string,manifestPath:string,scripts:Array<{name:string,path:string,canonicalPath:string,source:string,uri:*}>}>} */
+		this.modScriptRecords = new Map();
 		this.version = 0;
 		this.engineFunctionNames = new Set(functionCatalog.map(item => item.name));
 		this.refreshPromise = undefined;
@@ -287,7 +383,19 @@ class WorkspaceIndex {
  */
 	makeFunctionMap(parsed, uri) {
 		const includes = this.getVisibleIncludePaths(uri);
-		return createFunctionMap(parsed, this.functionCatalog, this.workspaceFunctions, this.workspaceFunctionEntries, includes);
+		const visibleEntries = new Map();
+		const visibleFunctions = new Map();
+		for (const [name, values] of this.workspaceFunctionEntries) {
+			const items = Array.isArray(values) ? values : [values];
+			const visible = items.filter(item => item && (isAlwaysAvailableSource(item.source) ||
+				isFunctionSourceIncluded(item.source, includes, Number.MAX_SAFE_INTEGER)));
+			if (!visible.length) continue;
+			visibleEntries.set(name, visible);
+			let selected = visible[0];
+			for (const item of visible) if (!selected || item.external) selected = item;
+			visibleFunctions.set(name, selected);
+		}
+		return createFunctionMap(parsed, this.functionCatalog, visibleFunctions, visibleEntries, includes);
 	}
 
 	/** Merges engine, workspace and current-document constants for language providers. 
@@ -296,7 +404,87 @@ class WorkspaceIndex {
  */
 	makeConstantMap(parsed, uri) {
 		const includes = this.getVisibleIncludePaths(uri);
-		return createConstantMap(parsed, this.constantCatalog, this.workspaceConstantEntries, includes);
+		const excludedIncludeOffsets = new Set(this.getModScriptIncludes(uri).map(include => include.offset));
+		return createConstantMap(parsed, this.constantCatalog, this.workspaceConstantEntries, includes, excludedIncludeOffsets);
+	}
+
+	/**
+	 * Returns the mod compilation context for a file. A script inside `scripts/` sees only
+	 * earlier manifest entries; a map or other LGC file outside that folder sees every entry.
+	 * @param {{fsPath?:string,path?:string}|{toString():string}|string} uriOrPath Document URI or path.
+	 * @returns {{modDirectory:string,modDirectoryKey:string,scriptsDirectory:string,manifestPath:string,isModScript:boolean,scriptIndex:number,scripts:Array<object>,visibleScripts:Array<object>}|null} Ordered context, or null outside a mod.
+	 */
+	getModScriptInfo(uriOrPath) {
+		const filePath = typeof uriOrPath === "string" ? uriOrPath : uriOrPath && (uriOrPath.fsPath || uriOrPath.path);
+		if (!filePath) return null;
+		const absolutePath = path.resolve(filePath);
+		const records = [...this.modScriptRecords.values()]
+			.filter(record => isPathInsideDirectoryCaseInsensitive(absolutePath, record.modDirectory))
+			.sort((left, right) => right.modDirectory.length - left.modDirectory.length);
+		const record = records[0];
+		if (!record) return null;
+		const insideScripts = isPathInsideDirectoryCaseInsensitive(absolutePath, record.scriptsDirectory);
+		const scriptIndex = record.scripts.findIndex(item => item.canonicalPath === absolutePath.toLowerCase());
+		const isModScript = insideScripts && path.extname(absolutePath).toLowerCase() === ".lgc";
+		const visibleScripts = insideScripts
+			? (scriptIndex >= 0 ? record.scripts.slice(0, scriptIndex) : [])
+			: record.scripts.slice();
+		return {
+			modDirectory: record.modDirectory,
+			modDirectoryKey: record.modDirectoryKey,
+			scriptsDirectory: record.scriptsDirectory,
+			manifestPath: record.manifestPath,
+			isModScript,
+			scriptIndex,
+			scripts: record.scripts,
+			visibleScripts
+		};
+	}
+
+	/**
+	 * Returns visible mod script function names used by semantic highlighting.
+	 * The current mod script is included for its own declarations; later scripts are excluded.
+	 * @param {{fsPath?:string,path?:string}|{toString():string}|string} uriOrPath Current document.
+	 * @returns {Set<string>} Visible special mod callback names.
+	 */
+	getVisibleModFunctionNames(uriOrPath) {
+		const info = this.getModScriptInfo(uriOrPath);
+		const names = new Set();
+		if (!info) return names;
+		const scripts = info.isModScript && info.scriptIndex >= 0
+			? info.scripts.slice(0, info.scriptIndex + 1)
+			: info.visibleScripts;
+		for (const script of scripts) {
+			const record = this.workspaceFileRecords.get(script.canonicalPath);
+			for (const fn of record?.parsed?.functions || []) {
+				if ((fn.name === "MapInit" || fn.name === "MapLoop") && fn.bodyOpenOffset !== null && fn.bodyOpenOffset !== undefined) {
+					names.add(fn.name);
+				}
+			}
+		}
+		return names;
+	}
+
+	/**
+	 * Returns current-file include directives whose targets are mod scripts.
+	 * Those scripts are loaded through mod.json and should not be included manually.
+	 * @param {{fsPath?:string,path?:string}|{toString():string}} uri Source document URI.
+	 * @returns {Array<{path:string,offset:number,pathOffset:number,pathEnd:number}>} Mod-script include directives.
+	 */
+	getModScriptIncludes(uri) {
+		const filePath = uri && (uri.fsPath || uri.path);
+		if (!filePath) return [];
+		const canonicalPath = path.resolve(filePath).toLowerCase();
+		const edges = this.workspaceIncludeGraph.get(canonicalPath) || [];
+		return edges.filter(edge => {
+			const info = this.getModScriptInfo(edge.targetPath);
+			return Boolean(info && info.isModScript);
+		}).map(edge => ({
+			path: edge.path,
+			offset: edge.offset,
+			pathOffset: edge.pathOffset,
+			pathEnd: edge.pathEnd
+		}));
 	}
 
 	/**
@@ -444,8 +632,8 @@ class WorkspaceIndex {
 	 * direct include already imported the same file at any nested depth.
 	 * @param {string} sourcePath Canonical, lower-case path of the included source.
 	 * @param {Set<string>} [visited] Canonical paths on the current recursive branch.
-	 * @param {Array<{path:string,by:string,resolvedPath:string}>} [result] Accumulated nested include entries.
-	 * @returns {Array<{path:string,by:string,resolvedPath:string}>} Nested include directives in depth-first order.
+	 * @param {Array<{path:string,by:string,resolvedPath:string,isModScript:boolean}>} [result] Accumulated nested include entries.
+	 * @returns {Array<{path:string,by:string,resolvedPath:string,isModScript:boolean}>} Nested include directives in depth-first order.
 	 */
 	collectNestedIncludeContext(sourcePath, visited = new Set(), result = []) {
 		const canonicalPath = path.resolve(sourcePath).toLowerCase();
@@ -455,8 +643,9 @@ class WorkspaceIndex {
 		const ownerRecord = this.workspaceFileRecords.get(canonicalPath);
 		const ownerName = ownerRecord?.source || path.basename(canonicalPath);
 		for (const edge of this.workspaceIncludeGraph.get(canonicalPath) || []) {
-			result.push({ path: edge.path, by: ownerName, resolvedPath: edge.targetPath });
-			this.collectNestedIncludeContext(edge.targetPath, nextVisited, result);
+			const isModScript = Boolean(this.getModScriptInfo(edge.targetPath)?.isModScript);
+			result.push({ path: edge.path, by: ownerName, resolvedPath: edge.targetPath, isModScript });
+			if (!isModScript) this.collectNestedIncludeContext(edge.targetPath, nextVisited, result);
 		}
 		return result;
 	}
@@ -465,7 +654,7 @@ class WorkspaceIndex {
 	 * Returns the recursive include descendants associated with each direct include directive.
 	 * The groups preserve source order and do not include the direct target itself.
 	 * @param {{fsPath?:string,path?:string}|{toString():string}} uri Source document URI.
-	 * @returns {Array<{includeOffset:number,includes:Array<{path:string,by:string,resolvedPath:string}>}>} Nested include groups.
+	 * @returns {Array<{includeOffset:number,includes:Array<{path:string,by:string,resolvedPath:string,isModScript:boolean}>}>} Nested include groups.
 	 */
 	getNestedIncludesByOffset(uri) {
 		const filePath = uri && (uri.fsPath || uri.path);
@@ -499,8 +688,9 @@ class WorkspaceIndex {
 			const ownerName = ownerRecord?.source || path.basename(ownerCanonicalPath);
 			for (const edge of this.workspaceIncludeGraph.get(ownerCanonicalPath) || []) {
 				if (edge.offset >= offsetLimit) continue;
-				result.push({ path: edge.path, by: ownerName, resolvedPath: edge.targetPath });
-				collectPriorBranch(edge.targetPath, Number.MAX_SAFE_INTEGER, nextIncludeStack);
+				const isModScript = Boolean(this.getModScriptInfo(edge.targetPath)?.isModScript);
+				result.push({ path: edge.path, by: ownerName, resolvedPath: edge.targetPath, isModScript });
+				if (!isModScript) collectPriorBranch(edge.targetPath, Number.MAX_SAFE_INTEGER, nextIncludeStack);
 			}
 		};
 		for (const parent of this.workspaceIncludeParents.get(canonicalPath) || []) {
@@ -511,15 +701,48 @@ class WorkspaceIndex {
 	}
 
 	/**
+	 * Collects regular include dependencies while excluding mod scripts. Mod scripts are loaded
+	 * through the ordered manifest, so an explicit include must not bypass manifest visibility.
+	 * @param {string} sourcePath Canonical, lower-case source path.
+	 * @param {Set<string>} [visited] Canonical paths already traversed.
+	 * @param {Array<{path:string,offset:number}>} [result] Accumulated visible include paths.
+	 * @returns {Array<{path:string,offset:number}>} Non-mod include closure.
+	 */
+	collectVisibleIncludeClosure(sourcePath, visited = new Set(), result = []) {
+		const canonicalPath = path.resolve(sourcePath).toLowerCase();
+		if (visited.has(canonicalPath)) return result;
+		const nextVisited = new Set(visited);
+		nextVisited.add(canonicalPath);
+		for (const edge of this.workspaceIncludeGraph.get(canonicalPath) || []) {
+			if (this.getModScriptInfo(edge.targetPath)?.isModScript) continue;
+			result.push({ path: edge.path, offset: -1 });
+			result.push({ path: edge.targetPath, offset: -1 });
+			const record = this.workspaceFileRecords.get(edge.targetPath);
+			if (record && record.source) result.push({ path: record.source, offset: -1 });
+			this.collectVisibleIncludeClosure(edge.targetPath, nextVisited, result);
+		}
+		return result;
+	}
+
+	/**
 	 * Merges the current file's transitive includes with sources imported earlier by its parents.
 	 * @param {{fsPath?:string,path?:string}|{toString():string}} uri Source document URI.
 	 * @returns {Array<{path:string,offset:number}>} Every source visible through the include chain.
 	 */
 	getVisibleIncludePaths(uri) {
-		const result = this.getIncludeClosure(uri);
+		const filePath = uri && (uri.fsPath || uri.path);
+		const result = filePath
+			? this.collectVisibleIncludeClosure(path.resolve(filePath).toLowerCase())
+			: [];
 		for (const entry of this.collectInheritedIncludeContextForUri(uri)) {
+			if (entry.isModScript) continue;
 			result.push({ path: entry.path, offset: -1 });
 			if (entry.resolvedPath) result.push({ path: entry.resolvedPath, offset: -1 });
+		}
+		const modInfo = this.getModScriptInfo(uri);
+		for (const script of modInfo?.visibleScripts || []) {
+			result.push({ path: script.source, offset: -1 });
+			result.push({ path: script.path, offset: -1 });
 		}
 		return result;
 	}
@@ -569,14 +792,65 @@ class WorkspaceIndex {
 			const workspaceFolders = this.vscode.workspace.workspaceFolders || [];
 			const openDocuments = (this.vscode.workspace.textDocuments || [])
 				.filter(document => !document.languageId || document.languageId === "lgc");
-			const queue = [
+			const candidateUris = [
+				...files,
+				...openDocuments.map(document => document.uri)
+			];
+			const nextModScriptRecords = new Map();
+			for (const candidateUri of candidateUris) {
+				const candidatePath = candidateUri && (candidateUri.fsPath || candidateUri.path);
+				if (!candidatePath) continue;
+				const modRoot = findModRootForPath(candidatePath);
+				if (!modRoot) continue;
+				const key = path.resolve(modRoot.modDirectory).toLowerCase();
+				if (!nextModScriptRecords.has(key)) {
+					nextModScriptRecords.set(key, readModScriptRecord(modRoot, this.vscode, this.vscode.workspace));
+				}
+			}
+			const listedModScriptPaths = new Set();
+			for (const modRecord of nextModScriptRecords.values()) {
+				for (const script of modRecord.scripts) listedModScriptPaths.add(script.canonicalPath);
+			}
+			const openDocumentsByPath = new Map();
+			for (const document of openDocuments) {
+				const filePath = document.uri && (document.uri.fsPath || document.uri.path);
+				if (filePath) openDocumentsByPath.set(path.resolve(filePath).toLowerCase(), document);
+			}
+			const initialQueue = [
 				...files.map(uri => ({ uri, source: null })),
 				...openDocuments.map(document => ({ uri: document.uri, source: null, document }))
 			];
+			// Remove manifest-listed scripts from the workspace enumeration. They are queued below
+			// in each manifest's declared order so define overrides and indexed declaration order
+			// match the order in which the game loads the mod scripts.
+			const queue = initialQueue.filter(item => {
+				const filePath = item.uri && (item.uri.fsPath || item.uri.path);
+				return !filePath || !listedModScriptPaths.has(path.resolve(filePath).toLowerCase());
+			});
 			const queuedPaths = new Set();
 			for (const item of queue) {
 				const filePath = item.uri && (item.uri.fsPath || item.uri.path);
 				if (filePath) queuedPaths.add(path.resolve(filePath).toLowerCase());
+			}
+			for (const modRecord of nextModScriptRecords.values()) {
+				for (const script of modRecord.scripts) {
+					const resolvedPath = resolveCaseInsensitiveFilePath(script.path);
+					if (!resolvedPath) continue;
+					script.path = resolvedPath;
+					script.canonicalPath = path.resolve(resolvedPath).toLowerCase();
+					script.uri = this.vscode.Uri && typeof this.vscode.Uri.file === "function"
+						? this.vscode.Uri.file(resolvedPath)
+						: { fsPath: resolvedPath, path: resolvedPath, toString: () => `file://${resolvedPath.replace(/\\/g, "/")}` };
+					script.source = String(this.vscode.workspace.asRelativePath(script.uri, false) || resolvedPath)
+						.replace(/\\/g, "/").replace(/^\.\//, "");
+					if (queuedPaths.has(script.canonicalPath)) continue;
+					queuedPaths.add(script.canonicalPath);
+					queue.push({
+						uri: script.uri,
+						source: script.source,
+						document: openDocumentsByPath.get(script.canonicalPath)
+					});
+				}
 			}
 			const visitedPaths = new Set();
 
@@ -608,7 +882,13 @@ class WorkspaceIndex {
 							const includedPath = resolveIncludedFilePath(filePath, include.path, workspaceFolders);
 							if (!includedPath) continue;
 							const includedCanonicalPath = path.resolve(includedPath).toLowerCase();
-							includeEdges.push({ targetPath: includedCanonicalPath, offset: include.offset, path: include.path });
+							includeEdges.push({
+								targetPath: includedCanonicalPath,
+								offset: include.offset,
+								pathOffset: include.pathOffset,
+								pathEnd: include.pathEnd,
+								path: include.path
+							});
 							if (!nextIncludeParents.has(includedCanonicalPath)) nextIncludeParents.set(includedCanonicalPath, []);
 							nextIncludeParents.get(includedCanonicalPath).push({ sourcePath: canonicalPath, offset: include.offset });
 							if (queuedPaths.has(includedCanonicalPath) || visitedPaths.has(includedCanonicalPath)) continue;
@@ -639,6 +919,9 @@ class WorkspaceIndex {
 						for (const declaration of declarations) {
 							if (!declaration.scope || declaration.scope.depth !== 0 || declaration.isLocal) continue;
 							if (!nextVariableEntries.has(name)) nextVariableEntries.set(name, []);
+							const modRoot = filePath ? findModRootForPath(filePath) : null;
+							const isModScript = Boolean(modRoot && isPathInsideDirectory(filePath, modRoot.scriptsDirectory) &&
+								path.extname(filePath).toLowerCase() === ".lgc");
 							nextVariableEntries.get(name).push({
 								name,
 								type: declaration.type,
@@ -646,6 +929,8 @@ class WorkspaceIndex {
 								description: declaration.description || "",
 								source,
 								uri,
+								modDirectory: isModScript ? path.resolve(modRoot.modDirectory).toLowerCase() : null,
+								isModScript,
 								position: sourcePositionAt(text, declaration.token.start),
 								declaration
 							});
@@ -665,6 +950,7 @@ class WorkspaceIndex {
 			this.workspaceFileRecords = nextFileRecords;
 			this.workspaceIncludeParents = nextIncludeParents;
 			this.workspaceIncludeGraph = nextIncludeGraph;
+			this.modScriptRecords = nextModScriptRecords;
 			this.version++;
 		})().finally(() => { this.refreshPromise = undefined; });
 		return this.refreshPromise;

@@ -238,6 +238,23 @@ function preprocessorGuardsAt(text, offset) {
 	return stack.filter(Boolean);
 }
 /**
+ * Returns a default description for workspace functions without source documentation.
+ * Special mod entry points receive descriptions of their engine-driven lifecycle.
+ *
+ * @param {string} name Function name.
+ * @returns {string} Default function description.
+ */
+function defaultFunctionDescription(name) {
+	if (name === "MapInit") {
+		return "The game calls this mod entry point once when the current map starts. Use it for one-time map initialization.";
+	}
+	if (name === "MapLoop") {
+		return "The game calls this mod entry point every frame while the current map is running. Use it for per-frame map logic and updates.";
+	}
+	return "Function declared in the current LGC workspace.";
+}
+
+/**
  * Extracts external prototypes and braced function definitions from a token stream.
  * It records the function-name offsets separately so call analysis can distinguish
  * declarations from call expressions. In legacy `extern Name(...) ID;` prototypes,
@@ -286,7 +303,7 @@ function parseFunctionDeclarations(tokens, text, uri, getRelativePath) {
 			params,
 			signature,
 			returnType,
-			description: description || "Function declared in the current LGC workspace.",
+			description: description || defaultFunctionDescription(nameToken.value),
 			category: "Workspace function",
 			source: uri ? (getRelativePath ? getRelativePath(uri) : String(uri)) : "current document",
 			uri,

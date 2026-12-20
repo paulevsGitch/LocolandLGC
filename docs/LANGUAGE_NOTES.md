@@ -219,3 +219,10 @@ The OpenLocoland v0.2.14 release description, published on December 7, 2026, des
 - A semicolon ends a statement; it cannot split an expression before an operator. String literals must also be joined to adjacent expressions with `+` (for example, `"Score: " + itoa(score)`).
 - For a mod script located below a directory named `scripts`, the extension checks only the `mod.json` directly above that `scripts` directory. Its `scripts` array must list the script basename with the `.lgc` extension and no path, for example `{"scripts": ["shuffle_array.lgc", "glowing_flowers.lgc"]}`. A script missing from that list receives a yellow warning decoration in the Explorer with a tooltip explaining the required manifest entry. A missing or invalid manifest is not inferred from a higher ancestor directory.
 
+## Ordered mod scripts and map callbacks (0.2.6)
+
+A mod root is a directory containing `mod.json` and a `scripts/` child. The manifest `scripts` array is an ordered list of script basenames ending in `.lgc`. All listed scripts are loaded for a map in that order. Each script can reference its own declarations and declarations from earlier manifest entries, but not declarations from later entries. A map script outside `scripts/` sees all listed mod scripts. This order applies consistently to functions, global variables and `#define` constants.
+
+Global variables from different mod scripts share a namespace; duplicate global names are reported as errors. Including a mod script with `#include` is reported as a warning because the manifest is responsible for loading mod scripts; a manual include does not bypass manifest order or expose a later script early. Include completion excludes mod scripts, offers current-folder non-mod `.lgc` files only when the current file is outside a mod `scripts/` directory, and always offers standard game scripts under `maps/script`.
+
+`MapInit()` and `MapLoop()` are optional mod entry points. The game calls `MapInit()` once when the map starts and `MapLoop()` every frame. Their semantic highlighting uses the configurable `lgc.colors.modFunction` colour.

@@ -1134,8 +1134,35 @@ function analyzeDocument(VSCODE, document, parsed, functions, constants, workspa
 	const variables = createAnalysisVariableMap(parsed.variables, sourceText.length);
 	const analysisParsed = { ...parsed, variables };
 	const directIncludes = parseIncludeDirectives(sourceText);
-	const includes = directIncludes.slice();
-	const inheritedIncludes = Array.isArray(includeContext.inheritedIncludes) ? includeContext.inheritedIncludes : [];
+	const modScriptIncludeOffsets = new Set((includeContext.modScriptIncludes || []).map(include => include.offset));
+	const semanticDirectIncludes = directIncludes.filter(include => !modScriptIncludeOffsets.has(include.offset));
+	for (const include of includeContext.modScriptIncludes || []) {
+		if (!Number.isFinite(include.pathOffset) || !Number.isFinite(include.pathEnd)) continue;
+		diagnostics.push(diagnostic(VSCODE, document,
+			{ start: include.pathOffset, end: include.pathEnd },
+			`'${include.path}' is a mod script. Mod scripts are loaded through mod.json and should not be included with #include.`,
+			VSCODE.DiagnosticSeverity.Warning, "lgc.modScriptIncludedByInclude"));
+	}
+	const modInfo = includeContext.modInfo;
+	if (modInfo && modInfo.isModScript && modInfo.modDirectory) {
+		const currentUri = document.uri && document.uri.toString();
+		for (const [name, declarations] of parsed.variables || []) {
+			for (const declaration of declarations) {
+				if (!declaration.token || declaration.isLocal || !declaration.scope || declaration.scope.depth !== 0) continue;
+				const conflict = (workspaceVariableEntries.get(name) || []).find(entry =>
+					entry && entry.isModScript && entry.modDirectory === modInfo.modDirectoryKey &&
+					entry.uri && entry.uri.toString() !== currentUri);
+				if (!conflict) continue;
+				diagnostics.push(diagnostic(VSCODE, document, declaration.token,
+					`Global variable '${name}' is also declared in mod script '${conflict.source || "another script"}'. Mod scripts share one global variable namespace; rename one of the declarations.`,
+					VSCODE.DiagnosticSeverity.Error, "lgc.modGlobalVariableCollision"));
+				break;
+			}
+		}
+	}
+	const includes = semanticDirectIncludes.slice();
+	const inheritedIncludes = (Array.isArray(includeContext.inheritedIncludes) ? includeContext.inheritedIncludes : [])
+		.filter(entry => !entry.isModScript);
 	const normalizeIncludeName = value => String(value || "").replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
 	const includeMatches = (left, right) => {
 		const a = normalizeIncludeName(left);
@@ -1148,8 +1175,10 @@ function analyzeDocument(VSCODE, document, parsed, functions, constants, workspa
 	const priorIncludes = [];
 	for (const entry of inheritedIncludes) priorIncludes.push(entry);
 	const nestedIncludeGroups = Array.isArray(includeContext.nestedIncludes) ? includeContext.nestedIncludes : [];
-	const nestedIncludesByOffset = new Map(nestedIncludeGroups.map(group => [group.includeOffset, group.includes || []]));
-	for (const include of directIncludes) {
+	const nestedIncludesByOffset = new Map(nestedIncludeGroups.map(group => [
+		group.includeOffset, (group.includes || []).filter(entry => !entry.isModScript)
+	]));
+	for (const include of semanticDirectIncludes) {
 		const previous = priorIncludes.find(entry => includeMatches(include.path, entry.path) ||
 			(entry.resolvedPath && includeMatches(include.path, entry.resolvedPath)));
 		if (previous) {
