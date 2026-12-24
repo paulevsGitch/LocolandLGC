@@ -41,6 +41,8 @@ const { findTypedVariableRanges, findUnusedSymbolRanges } = require("./variable-
 const { ModScriptDecorationProvider } = require("./mod-script-decoration");
 /** @type {typeof import("./mod-script-rename")} */
 const { createModScriptFileRenameEdit } = require("./mod-script-rename");
+/** @type {typeof import("./mod-support")} */
+const { findModDependencyRanges } = require("./mod-support");
 /** @type {typeof import("./label-highlighting")} */
 const {
 	findLabelHighlightRanges, findGotoKeywordRanges, findUnusedLabelRanges
@@ -138,7 +140,66 @@ function refreshOpenDiagnostics(state) {
 	for (const document of VSCODE.workspace.textDocuments) {
 		if (document.languageId === "lgc") updateDiagnostics(state, document);
 	}
+	updateModManifestDiagnostics(state);
 	refreshVisibleDefineHighlights(state);
+}
+
+/**
+ * Publishes mod-level diagnostics for missing required dependencies and deprecated mod.ini files.
+ * These diagnostics are stored on manifest URIs even though JSON/INI are not LGC language documents.
+ * @param {ExtensionState} state Active extension state and diagnostic collection.
+ * @returns {void} Updates all known mod manifest diagnostics.
+ */
+function updateModManifestDiagnostics(state) {
+	if (!state || !state.workspaceIndex) return;
+	/** @type {Set<string>} */
+	const currentManifestKeys = new Set();
+	for (const record of state.workspaceIndex.modScriptRecords.values()) {
+		const uri = VSCODE.Uri.file(record.manifestPath);
+		const key = uri.toString();
+		currentManifestKeys.add(key);
+		/** @type {import("vscode").Diagnostic[]} */
+		const diagnostics = [];
+		if (record.legacyIni) {
+			const message = "mod.ini is deprecated. Migrate this mod to mod.json using the official mod_convert.py script.";
+			diagnostics.push(new VSCODE.Diagnostic(
+				new VSCODE.Range(new VSCODE.Position(0, 0), new VSCODE.Position(0, 1)),
+				message,
+				VSCODE.DiagnosticSeverity.Warning
+			));
+		} else if (!record.manifestValid) {
+			diagnostics.push(new VSCODE.Diagnostic(
+				new VSCODE.Range(new VSCODE.Position(0, 0), new VSCODE.Position(0, 1)),
+				"Unable to parse mod.json. Check the JSON syntax before relying on its script or dependency order.",
+				VSCODE.DiagnosticSeverity.Error
+			));
+		} else {
+			const dependencyInfo = state.workspaceIndex.getModDependencyInfo(record.manifestPath);
+			for (const dependencyId of dependencyInfo?.missingRequired || []) {
+				const ranges = findModDependencyRanges(record.manifestText, "depends", dependencyId);
+				const selectedRanges = ranges.length ? ranges : [{ start: 0, end: Math.min(1, record.manifestText.length) }];
+				for (const range of selectedRanges) {
+					const before = record.manifestText.slice(0, range.start);
+					const throughEnd = record.manifestText.slice(0, range.end);
+					const startLine = (before.match(/\n/g) || []).length;
+					const startCharacter = before.length - before.lastIndexOf("\n") - 1;
+					const endLine = (throughEnd.match(/\n/g) || []).length;
+					const endCharacter = throughEnd.length - throughEnd.lastIndexOf("\n") - 1;
+					diagnostics.push(new VSCODE.Diagnostic(
+						new VSCODE.Range(new VSCODE.Position(startLine, startCharacter), new VSCODE.Position(endLine, endCharacter)),
+						`Required mod dependency '${dependencyId}' was not found as a sibling mod directory.`,
+						VSCODE.DiagnosticSeverity.Error
+					));
+				}
+			}
+		}
+		state.diagnosticCollection.set(uri, diagnostics);
+	}
+	for (const previousKey of state.modManifestDiagnosticUris || []) {
+		if (currentManifestKeys.has(previousKey)) continue;
+		state.diagnosticCollection.delete(VSCODE.Uri.parse(previousKey));
+	}
+	state.modManifestDiagnosticUris = currentManifestKeys;
 }
 
 /**
@@ -213,7 +274,13 @@ function updateDefineHighlights(state, editor) {
 	if (state.intVariableDecoration) editor.setDecorations(state.intVariableDecoration, toRanges(typedRanges.int));
 	if (state.stringVariableDecoration) editor.setDecorations(state.stringVariableDecoration, toRanges(typedRanges.string));
 	/** @type {{variables:Array<{start:number,end:number}>,constants:Array<{start:number,end:number}>}} */
-	const unusedRanges = findUnusedSymbolRanges(text, cached.parsedSource);
+	const currentModInfo = state.workspaceIndex.getModScriptInfo(document.uri);
+	const unusedRanges = findUnusedSymbolRanges(text, cached.parsedSource, {
+		includeGlobalVariables: Boolean(currentModInfo && currentModInfo.isModScript),
+		usedGlobalNames: currentModInfo && currentModInfo.isModScript
+			? state.workspaceIndex.getUsedModGlobalNames(document.uri)
+			: new Set()
+	});
 	/** @type {import("vscode").Range[]} */
 	const unused = [...unusedRanges.variables, ...unusedRanges.constants].map(range =>
 		new VSCODE.Range(document.positionAt(range.start), document.positionAt(range.end)));
@@ -249,7 +316,9 @@ function updateDiagnostics(state, document) {
 		inheritedIncludes: state.workspaceIndex.collectInheritedIncludeContextForUri(document.uri),
 		nestedIncludes: state.workspaceIndex.getNestedIncludesByOffset(document.uri),
 		modInfo: state.workspaceIndex.getModScriptInfo(document.uri),
-		modScriptIncludes: state.workspaceIndex.getModScriptIncludes(document.uri)
+		modScriptIncludes: state.workspaceIndex.getModScriptIncludes(document.uri),
+		modIncludeCycles: state.workspaceIndex.getModIncludeCycles(document.uri),
+		modDependencies: state.workspaceIndex.getModDependencyInfo(document.uri)
 	};
 	const diagnostics = analyzeDocument(
 		VSCODE,
@@ -292,6 +361,7 @@ function activate(context) {
 	const diagnosticTimers = new Map();
 	activeState = {
 		workspaceIndex, documentCache, diagnosticCollection, diagnosticTimers,
+		modManifestDiagnosticUris: new Set(),
 		...colorDecorations
 	};
 	context.subscriptions.push(diagnosticCollection, modScriptDecorationProvider, modScriptDecorationRegistration, ...Object.values(colorDecorations));
@@ -380,22 +450,20 @@ function activate(context) {
 		fileWatcher.onDidChange(refreshWorkspace),
 		fileWatcher.onDidDelete(refreshWorkspace)
 	);
-	const modManifestWatcher = VSCODE.workspace.createFileSystemWatcher("**/mod.json");
-	context.subscriptions.push(
-		modManifestWatcher,
-	modManifestWatcher.onDidCreate(uri => {
+	for (const manifestName of ["mod.json", "mod.ini"]) {
+		const manifestWatcher = VSCODE.workspace.createFileSystemWatcher(`**/${manifestName}`);
+		const refreshManifest = uri => {
 			modScriptDecorationProvider.invalidateManifest(uri);
 			workspaceIndex.scheduleRefresh(() => refreshOpenDiagnostics(activeState));
-		}),
-		modManifestWatcher.onDidChange(uri => {
-			modScriptDecorationProvider.invalidateManifest(uri);
-			workspaceIndex.scheduleRefresh(() => refreshOpenDiagnostics(activeState));
-		}),
-		modManifestWatcher.onDidDelete(uri => {
-			modScriptDecorationProvider.invalidateManifest(uri);
-			workspaceIndex.scheduleRefresh(() => refreshOpenDiagnostics(activeState));
-		})
-	);
+		};
+		context.subscriptions.push(
+			manifestWatcher,
+			manifestWatcher.onDidCreate(refreshManifest),
+			manifestWatcher.onDidChange(refreshManifest),
+			manifestWatcher.onDidDelete(refreshManifest)
+		);
+	}
+
 	context.subscriptions.push(VSCODE.commands.registerCommand("lgc.formatDocument", () => {
 		const editor = VSCODE.window.activeTextEditor;
 		if (!editor || editor.document.languageId !== "lgc") {

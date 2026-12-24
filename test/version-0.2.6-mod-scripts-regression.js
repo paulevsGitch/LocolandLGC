@@ -90,7 +90,7 @@ async function run() {
 				"#define ORDERED_CONST 11",
 				"void FirstFunction() {}",
 				"void MapInit() {}",
-				"void FirstUse() { LaterFunction(); later_value = LATER_CONST; }"
+				"void FirstUse() { LaterFunction(); second_value = SECOND_CONST; }"
 			].join("\n"),
 			"scripts/second.lgc": [
 				"int second_value;",
@@ -99,7 +99,7 @@ async function run() {
 				"#define ORDERED_CONST 22",
 				"void LaterFunction() { first_value = FIRST_CONST; }",
 				"void MapLoop() {}",
-				"void SecondUse() { FirstFunction(); }"
+				"void SecondUse() { LaterFunction(); }"
 			].join("\n"),
 			"scripts/third.lgc": [
 				"#define ORDERED_CONST 33",
@@ -148,27 +148,27 @@ async function run() {
 		const mapLoopDeclaration = secondRecord.parsed.functions.find(fn => fn.name === "MapLoop");
 		assert(mapInitDeclaration && mapInitDeclaration.description.includes("once when the current map starts"),
 			"MapInit must describe its one-time map startup behavior");
-		assert(mapLoopDeclaration && mapLoopDeclaration.description.includes("every frame while the current map is running"),
-			"MapLoop must describe its per-frame map behavior");
+		assert(mapLoopDeclaration && mapLoopDeclaration.description.includes("once per game step") && mapLoopDeclaration.description.includes("not called while the Escape menu is open"),
+			"MapLoop must describe its per-step map behavior and pause while the Escape menu is open");
 
 		const firstVisible = index.getModScriptInfo(firstUri);
 		const secondVisible = index.getModScriptInfo(secondUri);
 		const mapVisible = index.getModScriptInfo(mapUri);
-		assert.strictEqual(firstVisible.visibleScripts.length, 0,
-			"the first manifest script must not see declarations from later scripts");
-		assert.deepStrictEqual(secondVisible.visibleScripts.map(item => item.name), ["first.lgc"],
-			"the second manifest script must see only the first script");
-		assert.deepStrictEqual(mapVisible.visibleScripts.map(item => item.name), ["first.lgc", "second.lgc", "third.lgc"],
-			"a map outside scripts must see every manifest script in manifest order");
+		assert.deepStrictEqual(firstVisible.visibleScripts.map(item => item.name), ["second.lgc"],
+			"a same-mod include must move its dependency before the importing script");
+		assert.strictEqual(secondVisible.visibleScripts.length, 0,
+			"the included dependency must not see the importer which loads after it");
+		assert.deepStrictEqual(mapVisible.visibleScripts.map(item => item.name), ["second.lgc", "first.lgc", "third.lgc"],
+			"a map outside scripts must see all scripts in the effective include-aware load order");
 
 		const firstFunctions = index.makeFunctionMap(firstRecord.parsed, firstUri);
 		const secondFunctions = index.makeFunctionMap(secondRecord.parsed, secondUri);
 		const thirdFunctions = index.makeFunctionMap(thirdRecord.parsed, thirdUri);
 		const mapFunctions = index.makeFunctionMap(mapRecord.parsed, mapUri);
-		assert(firstFunctions.has("FirstFunction") && !firstFunctions.has("LaterFunction"),
-			"the first script must resolve its own functions but not functions from later scripts");
-		assert(secondFunctions.has("FirstFunction") && secondFunctions.has("LaterFunction"),
-			"the second script must resolve functions from the first script and itself");
+		assert(firstFunctions.has("FirstFunction") && firstFunctions.has("LaterFunction"),
+			"the importer must resolve functions from its same-mod include dependency");
+		assert(secondFunctions.has("LaterFunction") && !secondFunctions.has("FirstFunction"),
+			"the included dependency must not resolve symbols from its importer");
 		assert(thirdFunctions.has("FirstFunction") && thirdFunctions.has("LaterFunction") && thirdFunctions.has("ThirdFunction"),
 			"the third script must resolve all earlier functions and itself");
 		assert(mapFunctions.has("FirstFunction") && mapFunctions.has("LaterFunction") && mapFunctions.has("ThirdFunction"),
@@ -177,42 +177,44 @@ async function run() {
 		const firstConstants = index.makeConstantMap(firstRecord.parsed, firstUri);
 		const secondConstants = index.makeConstantMap(secondRecord.parsed, secondUri);
 		const mapConstants = index.makeConstantMap(mapRecord.parsed, mapUri);
-		assert(firstConstants.has("FIRST_CONST") && !firstConstants.has("SECOND_CONST"),
-			"the first script must not see defines from a later script");
-		assert(secondConstants.has("FIRST_CONST") && secondConstants.has("SECOND_CONST"),
-			"the second script must see defines from the first script and itself");
+		assert(firstConstants.has("FIRST_CONST") && firstConstants.has("SECOND_CONST"),
+			"the importer must resolve defines from its same-mod include dependency");
+		assert(!secondConstants.has("FIRST_CONST") && secondConstants.has("SECOND_CONST"),
+			"the included dependency must not resolve defines from its importer");
 		assert(mapConstants.has("FIRST_CONST") && mapConstants.has("SECOND_CONST"),
 			"the map must see defines from all scripts in the manifest");
 		assert.strictEqual(firstConstants.get("ORDERED_CONST").value, "11",
 			"the first script must retain its own preprocessor value");
 		assert.strictEqual(secondConstants.get("ORDERED_CONST").value, "22",
-			"a later script must resolve macro overrides in manifest order");
+			"the included dependency must retain its own macro value");
+		assert.strictEqual(firstConstants.get("ORDERED_CONST").value, "11",
+			"the importer must override a macro from the included dependency");
 		assert.strictEqual(mapConstants.get("ORDERED_CONST").value, "33",
-			"the map must resolve the final macro value in manifest order, regardless of workspace enumeration order");
+			"the map must resolve the final macro value in include-aware load order, regardless of workspace enumeration order");
 
 		const firstIncludes = index.getVisibleIncludePaths(firstUri);
 		const secondIncludes = index.getVisibleIncludePaths(secondUri);
 		const mapIncludes = index.getVisibleIncludePaths(mapUri);
-		assert(!firstIncludes.some(item => item.path.toLowerCase().includes("second.lgc")),
-			"the first script's semantic include context must exclude future scripts even when manually included");
-		assert(secondIncludes.some(item => item.path.toLowerCase().includes("first.lgc")),
-			"the second script's semantic include context must include earlier scripts");
+		assert(firstIncludes.some(item => item.path.toLowerCase().includes("second.lgc")),
+			"the importer must receive the declarations of the included script as a prior source");
+		assert(!secondIncludes.some(item => item.path.toLowerCase().includes("first.lgc")),
+			"the included dependency must not receive declarations from the importer");
 		assert(mapIncludes.some(item => item.path.toLowerCase().includes("third.lgc")),
 			"the map's semantic include context must include the complete mod script list");
 
 		const diagnosticDocument = makeDocument(sourceFiles["scripts/first.lgc"], firstUri.fsPath);
 		const firstModScriptIncludes = index.getModScriptIncludes(firstUri);
-		assert.strictEqual(firstModScriptIncludes.length, 1,
-			"a direct include of a later manifest script must be detected as a mod-script include");
+		assert.strictEqual(firstModScriptIncludes.length, 0,
+			"same-mod script includes are valid and establish dependency load order");
 		const firstDiagnostics = analyzeDocument(vscode, diagnosticDocument, firstRecord.parsed,
 			firstFunctions, firstConstants, index.workspaceFunctionEntries, [], index.workspaceVariableEntries,
 			firstIncludes, { modInfo: firstVisible, modScriptIncludes: firstModScriptIncludes });
-		assert(firstDiagnostics.some(item => item.code === "lgc.modScriptIncludedByInclude" && item.severity === vscode.DiagnosticSeverity.Warning),
-			"including a later mod script must produce a warning instead of making it visible");
-		assert(firstDiagnostics.some(item => item.code === "lgc.unknownFunction" && item.message.includes("LaterFunction")),
-			"calls from an earlier script to a later script function must be rejected");
-		assert(firstDiagnostics.some(item => item.code === "lgc.unknownVariable" && item.message.includes("later_value")),
-			"globals from later mod scripts must not be visible in earlier scripts");
+		assert(!firstDiagnostics.some(item => item.code === "lgc.modIncludeOutsideScripts"),
+			"a same-mod include must not be reported as an invalid game-script include");
+		assert(!firstDiagnostics.some(item => item.code === "lgc.unknownFunction" && item.message.includes("LaterFunction")),
+			"the importer must resolve functions from the same-mod include dependency");
+		assert(!firstDiagnostics.some(item => item.code === "lgc.unknownVariable" && item.message.includes("second_value")),
+			"the importer must resolve globals from the same-mod include dependency");
 		assert(firstDiagnostics.some(item => item.code === "lgc.modGlobalVariableCollision" && item.message.includes("shared_mod_global")),
 			"a global declared in multiple mod scripts must be reported as a collision");
 
@@ -220,22 +222,18 @@ async function run() {
 		const secondDiagnostics = analyzeDocument(vscode, secondDocument, secondRecord.parsed,
 			secondFunctions, secondConstants, index.workspaceFunctionEntries, [], index.workspaceVariableEntries,
 			secondIncludes, { modInfo: secondVisible, modScriptIncludes: [] });
-		assert(!secondDiagnostics.some(item => item.code === "lgc.unknownFunction" && item.message.includes("FirstFunction")),
-			"a later mod script must not report a function from an earlier script as unknown");
-		assert(!secondDiagnostics.some(item => item.code === "lgc.unknownVariable" && item.message.includes("first_value")),
-			"a later mod script must be able to use globals from an earlier script");
-		assert(!secondDiagnostics.some(item => item.code === "lgc.unknownVariable" && item.message.includes("FIRST_CONST")),
-			"a later mod script must be able to use defines from an earlier script");
+		assert(secondDiagnostics.some(item => item.code === "lgc.unknownFunction" && item.message.includes("FirstFunction")) === false,
+			"the included dependency must resolve its own function definitions");
+		assert(!secondDiagnostics.some(item => item.code === "lgc.unknownVariable" && item.message.includes("SECOND_CONST")),
+			"the included dependency must resolve its own defines");
 
 		const mapDocument = makeDocument(sourceFiles["maps/map.lgc"], mapUri.fsPath);
 		const mapIncludesInWorkspace = index.getModScriptIncludes(mapUri);
-		assert.strictEqual(mapIncludesInWorkspace.length, 1,
-			"an include target inside a mod scripts folder must be identified as a mod script");
+		assert.strictEqual(mapIncludesInWorkspace.length, 0,
+			"a map outside the mod scripts directory has no invalid mod-script include directives");
 		const mapDiagnostics = analyzeDocument(vscode, mapDocument, mapRecord.parsed,
 			mapFunctions, mapConstants, index.workspaceFunctionEntries, [], index.workspaceVariableEntries,
 			mapIncludes, { modInfo: mapVisible, modScriptIncludes: mapIncludesInWorkspace });
-		assert(mapDiagnostics.some(item => item.code === "lgc.modScriptIncludedByInclude" && item.severity === vscode.DiagnosticSeverity.Warning),
-			"including a mod script directly must produce a warning to use mod.json");
 		assert(!mapDiagnostics.some(item => item.code === "lgc.unknownFunction" &&
 			["FirstFunction", "LaterFunction", "ThirdFunction"].some(name => item.message.includes(name))),
 			"the map must be able to call functions from every manifest script");
@@ -248,11 +246,11 @@ async function run() {
 		const modRanges = findModFunctionRanges(tokenize(firstText), visibleModFunctions);
 		assert(modRanges.some(range => firstText.slice(range.start, range.end) === "MapInit"),
 			"MapInit declarations must be recognized as special mod functions");
-		assert(!visibleModFunctions.has("MapLoop"),
-			"the first script must not import a special function declared only by the later second script");
+		assert(visibleModFunctions.has("MapLoop"),
+			"the importer must recognize the special function declared by its included dependency");
 		const secondModFunctions = index.getVisibleModFunctionNames(secondUri);
-		assert(secondModFunctions.has("MapInit") && secondModFunctions.has("MapLoop"),
-			"a later mod script must recognize special entry points declared earlier and in itself");
+		assert(!secondModFunctions.has("MapInit") && secondModFunctions.has("MapLoop"),
+			"the included dependency must not import a special entry point from its later importer");
 		const mapModFunctions = index.getVisibleModFunctionNames(mapUri);
 		assert(mapModFunctions.has("MapInit") && mapModFunctions.has("MapLoop"),
 			"the map must recognize both special entry points from all loaded mod scripts");
@@ -297,7 +295,7 @@ async function run() {
 }
 
 run().then(() => {
-	console.log("LGC 0.2.6 ordered mod-script visibility, collision, include and entry-point regressions passed.");
+	console.log("LGC 0.3.0 include-priority mod-script visibility, collision and entry-point regressions passed.");
 }).catch(error => {
 	console.error(error);
 	process.exitCode = 1;

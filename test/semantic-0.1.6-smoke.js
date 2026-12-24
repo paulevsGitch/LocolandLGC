@@ -80,7 +80,11 @@ result = run("int a;\nvoid Test() { a = \"text\"; }\n");
 assert(result.diagnostics.some(item => item.code === "lgc.assignmentTypeMismatch" && item.severity === vscode.DiagnosticSeverity.Error), "assignment type mismatch must be a hard error");
 
 result = run("string a;\nint n;\nvoid Test() { a = \"text\" + n; }\n");
-assert(result.diagnostics.some(item => item.code === "lgc.stringIntegerAddition"), "string plus integer must request itoa conversion");
+assert(!result.diagnostics.some(item => item.code === "lgc.stringIntegerAddition" || item.code === "lgc.argumentTypeMismatch"), "string plus integer must be accepted without explicit itoa conversion");
+result = run("void Test() { Log(\"a\" + 5); }\n");
+assert(!result.diagnostics.some(item => item.code === "lgc.stringIntegerAddition" || item.code === "lgc.missingStringConcatenation"), "string literals may be concatenated with numeric expressions implicitly");
+result = run("void Test() { for (int i = 0; i < 10; i++) { Log(i); } }\n");
+assert(!result.diagnostics.some(item => item.code === "lgc.forLoopIntDeclaration" || item.code === "lgc.nonConstantInitializer"), "a variable may be declared in a for-loop initializer");
 
 const included = { name: "Helper", source: "helpers.lgc", offset: 10, uri: { toString: () => "file:///project/helpers.lgc" }, params: [], returnType: "void" };
 result = run("#include \"helpers.lgc\"\nvoid Test() { Helper(); }\n", [], new Map([["Helper", included]]));

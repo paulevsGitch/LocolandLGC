@@ -249,7 +249,7 @@ function defaultFunctionDescription(name) {
 		return "The game calls this mod entry point once when the current map starts. Use it for one-time map initialization.";
 	}
 	if (name === "MapLoop") {
-		return "The game calls this mod entry point every frame while the current map is running. Use it for per-frame map logic and updates.";
+		return "The game calls this mod entry point once per game step while the current map is active. It is not called while the Escape menu is open. Use it for per-step map logic and updates.";
 	}
 	return "Function declared in the current LGC workspace.";
 }

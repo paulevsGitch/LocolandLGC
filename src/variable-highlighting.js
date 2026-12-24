@@ -52,9 +52,10 @@ function findTypedVariableRanges(sourceText, parsed, tokens, workspaceVariableEn
  *
  * @param {string} sourceText Complete document text.
  * @param {import("./models").ParsedSource} parsed Parsed document snapshot.
+ * @param {{includeGlobalVariables?:boolean,usedGlobalNames?:Set<string>}} [options] Mod-wide global usage context.
  * @returns {{variables:Array<{start:number,end:number}>,constants:Array<{start:number,end:number}>}} Unused declaration ranges.
  */
-function findUnusedSymbolRanges(_sourceText, parsed) {
+function findUnusedSymbolRanges(_sourceText, parsed, options = {}) {
 	/** @type {Array<{start:number,end:number}>} */
 	const variableRanges = [];
 	/** @type {Array<{start:number,end:number}>} */
@@ -89,7 +90,13 @@ function findUnusedSymbolRanges(_sourceText, parsed) {
 		}
 	}
 	for (const declaration of variableDeclarations) {
-		if (declaration.scope.depth === 0 || usedDeclarations.has(declaration)) continue;
+		const isGlobal = Boolean(declaration.scope && declaration.scope.depth === 0);
+		if (isGlobal) {
+			if (!options.includeGlobalVariables || (options.usedGlobalNames || new Set()).has(declaration.name)) continue;
+			variableRanges.push({ start: declaration.token.start, end: declaration.token.end });
+			continue;
+		}
+		if (usedDeclarations.has(declaration)) continue;
 		variableRanges.push({ start: declaration.token.start, end: declaration.token.end });
 	}
 

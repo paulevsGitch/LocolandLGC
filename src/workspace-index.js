@@ -11,6 +11,48 @@ const { LgcFunction, LgcConstant } = require("./models");
 const { isAlwaysAvailableSource, normalizeLgcSource } = require("./header-symbols");
 /** @type {typeof import("./analyzer")} */
 const { parseIncludeDirectives, isFunctionSourceIncluded } = require("./analyzer");
+/** @type {typeof import("./mod-support")} */
+const { parseModManifest } = require("./mod-support");
+/** @type {typeof import("./parser")} */
+const { resolveVariable } = require("./parser");
+
+/**
+ * A discovered script entry within a mod's `scripts/` directory.
+ * @typedef {object} ModScriptEntry
+ * @property {string} name File basename, including `.lgc`.
+ * @property {string} path Absolute source path.
+ * @property {string} canonicalPath Case-normalized absolute path used as an index key.
+ * @property {string} source Workspace-relative source label.
+ * @property {*} uri VS Code document URI.
+ */
+/**
+ * Parsed metadata and effective load order for one mod.
+ * @typedef {object} ModScriptRecord
+ * @property {string} modDirectory Absolute mod directory.
+ * @property {string} modDirectoryKey Canonical mod-directory key.
+ * @property {string} scriptsDirectory Absolute scripts directory.
+ * @property {string} manifestPath Absolute `mod.json` or `mod.ini` path.
+ * @property {"json"|"ini"} manifestType Manifest format.
+ * @property {boolean} legacyIni Whether the legacy INI format is active.
+ * @property {boolean} manifestValid Whether JSON metadata parsed successfully.
+ * @property {string} manifestText Original manifest text.
+ * @property {boolean} scriptsDeclared Whether `mod.json` explicitly declares `scripts`.
+ * @property {string[]} declaredScripts Original manifest script entries.
+ * @property {string[]} depends Required dependency entries.
+ * @property {string[]} optional Optional dependency entries.
+ * @property {Array<{id:string,value:string,optional:boolean}>} dependencyEntries Parsed dependency entries.
+ * @property {ModScriptEntry[]} availableScripts All discovered scripts in the directory.
+ * @property {ModScriptEntry[]} scripts Effective scripts in load order.
+ * @property {Array<{sourcePath:string,targetPath:string,offset:number,path:string}>} includeCycles Same-mod include back edges.
+ */
+/**
+ * A parsed source file held by the workspace index.
+ * @typedef {object} WorkspaceFileRecord
+ * @property {import("./models").ParsedSource} parsed Parsed declarations and tokens.
+ * @property {*} uri Source URI.
+ * @property {string} text Original file contents.
+ * @property {string} source Workspace-relative source label.
+ */
 
 /**
  * Converts a UTF-16 source offset into a zero-based line and character position.
@@ -88,24 +130,30 @@ function resolveIncludedFilePath(includingFilePath, includePath, workspaceFolder
 }
 
 /**
- * Finds a mod root for a file when the root contains both `mod.json` and `scripts/`.
- * A mod may contain maps and other LGC files outside `scripts`; those files still belong
- * to the same mod compilation context and must see the scripts listed in its manifest.
+ * Finds the nearest mod root for an LGC file. Both `mod.json` and legacy `mod.ini`
+ * are supported when they sit beside a `scripts/` directory; JSON takes precedence.
+ *
  * @param {string} filePath Absolute or relative path to an LGC file.
- * @returns {{modDirectory:string,scriptsDirectory:string,manifestPath:string}|null} Mod paths, or null outside a mod.
+ * @returns {{modDirectory:string,scriptsDirectory:string,manifestPath:string,manifestType:"json"|"ini",legacyIni:boolean}|null} Mod paths, or null outside a mod.
  */
 function findModRootForPath(filePath) {
 	if (!filePath) return null;
 	let current = path.dirname(path.resolve(filePath));
 	while (current && current !== path.dirname(current)) {
-		const manifestPath = path.join(current, "mod.json");
+		const jsonPath = path.join(current, "mod.json");
+		const iniPath = path.join(current, "mod.ini");
 		const scriptsDirectory = path.join(current, "scripts");
 		try {
-			if (fs.statSync(manifestPath).isFile() && fs.statSync(scriptsDirectory).isDirectory()) {
-				return { modDirectory: current, scriptsDirectory, manifestPath };
+			if (fs.statSync(scriptsDirectory).isDirectory()) {
+				if (fs.existsSync(jsonPath) && fs.statSync(jsonPath).isFile()) {
+					return { modDirectory: current, scriptsDirectory, manifestPath: jsonPath, manifestType: "json", legacyIni: false };
+				}
+				if (fs.existsSync(iniPath) && fs.statSync(iniPath).isFile()) {
+					return { modDirectory: current, scriptsDirectory, manifestPath: iniPath, manifestType: "ini", legacyIni: true };
+				}
 			}
 		} catch (_error) {
-			// This ancestor is not a mod root; continue walking upwards.
+			// Continue searching ancestors when this directory is not a mod root.
 		}
 		current = path.dirname(current);
 	}
@@ -113,47 +161,177 @@ function findModRootForPath(filePath) {
 }
 
 /**
- * Reads a mod's ordered script list. Manifest entries are filenames, not paths, and must
- * include the `.lgc` extension. Invalid or missing entries are ignored without reordering.
- * @param {{modDirectory:string,scriptsDirectory:string,manifestPath:string}} context Mod root paths.
+ * Creates a script record with a stable canonical path and VS Code URI.
+ * @param {string} scriptPath Absolute path to a script.
+ * @param {*} vscode VS Code API namespace.
+ * @param {*} workspace Workspace API for relative source paths.
+ * @returns {ModScriptEntry} Script metadata.
+ */
+function createModScriptEntry(scriptPath, vscode, workspace) {
+	const resolvedPath = resolveCaseInsensitiveFilePath(scriptPath) || path.resolve(scriptPath);
+	const uri = vscode.Uri && typeof vscode.Uri.file === "function"
+		? vscode.Uri.file(resolvedPath)
+		: { fsPath: resolvedPath, path: resolvedPath, toString: () => `file://${resolvedPath.replace(/\\/g, "/")}` };
+	return {
+		name: path.basename(resolvedPath),
+		path: resolvedPath,
+		canonicalPath: path.resolve(resolvedPath).toLowerCase(),
+		source: String(workspace.asRelativePath(uri, false) || resolvedPath).replace(/\\/g, "/").replace(/^\.\//, ""),
+		uri
+	};
+}
+
+/**
+ * Reads mod metadata and discovers every LGC file in its scripts folder. A missing `scripts`
+ * property means all files are loaded; a present array is the explicit base order and may be
+ * extended by same-mod include dependencies. Legacy mod.ini always uses alphabetical order.
+ *
+ * @param {{modDirectory:string,scriptsDirectory:string,manifestPath:string,manifestType?:"json"|"ini",legacyIni?:boolean}} context Mod root paths.
  * @param {*} vscode VS Code API namespace used to create file URIs.
- * @param {*} workspace Workspace API for workspace-relative source paths.
- * @returns {{modDirectory:string,scriptsDirectory:string,manifestPath:string,scripts:Array<{name:string,path:string,canonicalPath:string,source:string,uri:*}>}} Ordered mod record.
+ * @param {*} workspace Workspace API for relative source paths.
+ * @returns {ModScriptRecord} Parsed mod record.
  */
 function readModScriptRecord(context, vscode, workspace) {
-	/** @type {Array<{name:string,path:string,canonicalPath:string,source:string,uri:*}>} */
-	const scripts = [];
-	/** @type {Set<string>} */
-	const seen = new Set();
-	try {
-		const manifest = JSON.parse(fs.readFileSync(context.manifestPath, "utf8"));
-		const declared = manifest && Array.isArray(manifest.scripts) ? manifest.scripts : [];
-		for (const value of declared) {
-			if (typeof value !== "string") continue;
-			const name = value.trim();
-			if (!name || path.basename(name) !== name || path.extname(name).toLowerCase() !== ".lgc") continue;
-			const requestedPath = path.join(context.scriptsDirectory, name);
-			const scriptPath = resolveCaseInsensitiveFilePath(requestedPath) || requestedPath;
-			const canonicalPath = path.resolve(scriptPath).toLowerCase();
-			if (seen.has(canonicalPath)) continue;
-			seen.add(canonicalPath);
-			const uri = vscode.Uri && typeof vscode.Uri.file === "function"
-				? vscode.Uri.file(scriptPath)
-				: { fsPath: scriptPath, path: scriptPath, toString: () => `file://${scriptPath.replace(/\\/g, "/")}` };
-			const source = String(workspace.asRelativePath(uri, false) || scriptPath)
-				.replace(/\\/g, "/").replace(/^\.\//, "");
-			scripts.push({ name, path: scriptPath, canonicalPath, source, uri });
+	let manifestText = "";
+	let manifestMetadata = { valid: true, manifest: {}, scriptsDeclared: false, scripts: [], depends: [], optional: [], dependencyEntries: [] };
+	if (!context.legacyIni) {
+		try {
+			manifestText = fs.readFileSync(context.manifestPath, "utf8");
+			manifestMetadata = parseModManifest(manifestText);
+		} catch (_error) {
+			manifestMetadata = { ...manifestMetadata, valid: false };
 		}
+	}
+	/** @type {ModScriptEntry[]} */
+	const availableScripts = [];
+	try {
+		const files = fs.readdirSync(context.scriptsDirectory, { withFileTypes: true })
+			.filter(entry => entry.isFile() && path.extname(entry.name).toLowerCase() === ".lgc")
+			.map(entry => entry.name)
+			.sort((left, right) => left.localeCompare(right, undefined, { sensitivity: "base" }));
+		for (const name of files) availableScripts.push(createModScriptEntry(path.join(context.scriptsDirectory, name), vscode, workspace));
 	} catch (_error) {
-		// Invalid manifests expose no ordered scripts; ordinary workspace indexing can continue.
+		// Keep the manifest record usable even if the script directory cannot be enumerated.
+	}
+	/** @type {Map<string,ModScriptEntry>} */
+	const availableByName = new Map(availableScripts.map(script => [script.name.toLowerCase(), script]));
+	/** @type {ModScriptEntry[]} */
+	let scripts;
+	if (context.legacyIni || !manifestMetadata.scriptsDeclared) {
+		scripts = availableScripts.slice();
+	} else {
+		scripts = [];
+		for (const name of manifestMetadata.scripts) {
+			if (!name || path.basename(name) !== name || path.extname(name).toLowerCase() !== ".lgc") continue;
+			const script = availableByName.get(name.toLowerCase());
+			if (script && !scripts.some(item => item.canonicalPath === script.canonicalPath)) scripts.push(script);
+		}
 	}
 	return {
 		modDirectory: path.resolve(context.modDirectory),
 		modDirectoryKey: path.resolve(context.modDirectory).toLowerCase(),
 		scriptsDirectory: path.resolve(context.scriptsDirectory),
 		manifestPath: path.resolve(context.manifestPath),
-		scripts
+		manifestType: context.manifestType || (context.legacyIni ? "ini" : "json"),
+		legacyIni: Boolean(context.legacyIni),
+		manifestValid: manifestMetadata.valid,
+		manifestText,
+		scriptsDeclared: Boolean(manifestMetadata.scriptsDeclared),
+		declaredScripts: manifestMetadata.scripts.slice(),
+		depends: manifestMetadata.depends.slice(),
+		optional: manifestMetadata.optional.slice(),
+		dependencyEntries: manifestMetadata.dependencyEntries.slice(),
+		availableScripts,
+		scripts,
+		includeCycles: []
 	};
+}
+
+/**
+ * Applies include-derived mod load order and determines which helper scripts are loaded.
+ * Include dependencies are visited before their importer; unrelated files retain manifest or
+ * alphabetical order. Legacy mod.ini explicitly retains alphabetical loading.
+ *
+ * @param {ModScriptRecord} record Mod record returned by readModScriptRecord.
+ * @param {Map<string,Array<{targetPath:string,offset:number,path:string}>>} includeGraph Workspace include graph.
+ * @returns {void} Replaces record.scripts with the effective load order and records include cycles.
+ */
+function finalizeModScriptOrder(record, includeGraph) {
+	const availableByPath = new Map(record.availableScripts.map(script => [script.canonicalPath, script]));
+	const isLocalScript = filePath => {
+		const absolute = path.resolve(filePath);
+		return isPathInsideDirectoryCaseInsensitive(absolute, record.scriptsDirectory) && path.extname(absolute).toLowerCase() === ".lgc";
+	};
+	const roots = record.legacyIni || !record.scriptsDeclared
+		? record.availableScripts.slice()
+		: record.scripts.slice();
+	if (record.legacyIni) {
+		record.scripts = record.availableScripts.slice().sort((left, right) => left.name.localeCompare(right.name, undefined, { sensitivity: "base" }));
+		record.includeCycles = [];
+		return;
+	}
+	/** @type {Set<string>} */
+	const loaded = new Set(roots.map(script => script.canonicalPath));
+	/** @type {Array<string>} */
+	const pending = [...loaded];
+	while (pending.length) {
+		const sourcePath = pending.pop();
+		for (const edge of includeGraph.get(sourcePath) || []) {
+			if (!isLocalScript(edge.targetPath)) continue;
+			const targetPath = path.resolve(edge.targetPath).toLowerCase();
+			if (!availableByPath.has(targetPath) || loaded.has(targetPath)) continue;
+			loaded.add(targetPath);
+			pending.push(targetPath);
+		}
+	}
+	const order = [];
+	const state = new Map();
+	const cycles = [];
+	/**
+	 * Visits a script and places included scripts before it, while collecting back edges.
+	 * @param {string} sourcePath Canonical script path.
+	 * @returns {void} Appends the script after its dependencies.
+	 */
+	const visit = sourcePath => {
+		const currentState = state.get(sourcePath) || 0;
+		if (currentState === 2 || currentState === 1) return;
+		state.set(sourcePath, 1);
+		for (const edge of includeGraph.get(sourcePath) || []) {
+			if (!isLocalScript(edge.targetPath)) continue;
+			const targetPath = path.resolve(edge.targetPath).toLowerCase();
+			if (!loaded.has(targetPath)) continue;
+			if (state.get(targetPath) === 1) {
+				cycles.push({ sourcePath, targetPath, offset: edge.offset, path: edge.path });
+				continue;
+			}
+			visit(targetPath);
+		}
+		state.set(sourcePath, 2);
+		const script = availableByPath.get(sourcePath);
+		if (script) order.push(script);
+	};
+	for (const script of roots) visit(script.canonicalPath);
+	for (const script of record.availableScripts) {
+		if (loaded.has(script.canonicalPath)) visit(script.canonicalPath);
+	}
+	record.scripts = order;
+	record.includeCycles = cycles;
+}
+
+/**
+ * Finds an existing sibling mod directory without relying on path casing.
+ * @param {string} parentDirectory Parent directory containing installed mods.
+ * @param {string} modId Mod id/directory name.
+ * @returns {string|null} Existing mod directory, or null when the dependency is absent.
+ */
+function resolveSiblingModDirectory(parentDirectory, modId) {
+	try {
+		const match = fs.readdirSync(parentDirectory, { withFileTypes: true })
+			.find(entry => entry.isDirectory() && entry.name.toLowerCase() === String(modId).toLowerCase());
+		return match ? path.join(parentDirectory, match.name) : null;
+	} catch (_error) {
+		return null;
+	}
 }
 
 /**
@@ -363,13 +541,13 @@ class WorkspaceIndex {
 		/** @type {Map<string, import("./models").LgcConstant[]>} */
 		this.workspaceConstantEntries = new Map();
 		this.workspaceVariableEntries = new Map();
-		/** @type {Map<string, {parsed:import("./models").ParsedSource,uri:*,text:string}>} */
+		/** @type {Map<string, WorkspaceFileRecord>} */
 		this.workspaceFileRecords = new Map();
 		/** @type {Map<string, Array<{sourcePath:string,offset:number}>>} */
 		this.workspaceIncludeParents = new Map();
 		/** @type {Map<string, Array<{targetPath:string,offset:number,path:string}>>} */
 		this.workspaceIncludeGraph = new Map();
-		/** @type {Map<string, {modDirectory:string,scriptsDirectory:string,manifestPath:string,scripts:Array<{name:string,path:string,canonicalPath:string,source:string,uri:*}>}>} */
+		/** @type {Map<string, ModScriptRecord>} */
 		this.modScriptRecords = new Map();
 		this.version = 0;
 		this.engineFunctionNames = new Set(functionCatalog.map(item => item.name));
@@ -412,15 +590,17 @@ class WorkspaceIndex {
 	 * Returns the mod compilation context for a file. A script inside `scripts/` sees only
 	 * earlier manifest entries; a map or other LGC file outside that folder sees every entry.
 	 * @param {{fsPath?:string,path?:string}|{toString():string}|string} uriOrPath Document URI or path.
-	 * @returns {{modDirectory:string,modDirectoryKey:string,scriptsDirectory:string,manifestPath:string,isModScript:boolean,scriptIndex:number,scripts:Array<object>,visibleScripts:Array<object>}|null} Ordered context, or null outside a mod.
+	 * @returns {{modDirectory:string,modDirectoryKey:string,scriptsDirectory:string,manifestPath:string,isModScript:boolean,scriptIndex:number,isLoaded:boolean,legacyIni:boolean,manifestType:"json"|"ini",scriptsDeclared:boolean,scripts:ModScriptEntry[],visibleScripts:ModScriptEntry[]}|null} Ordered context, or null outside a mod.
 	 */
 	getModScriptInfo(uriOrPath) {
 		const filePath = typeof uriOrPath === "string" ? uriOrPath : uriOrPath && (uriOrPath.fsPath || uriOrPath.path);
 		if (!filePath) return null;
 		const absolutePath = path.resolve(filePath);
+		/** @type {ModScriptRecord[]} */
 		const records = [...this.modScriptRecords.values()]
 			.filter(record => isPathInsideDirectoryCaseInsensitive(absolutePath, record.modDirectory))
 			.sort((left, right) => right.modDirectory.length - left.modDirectory.length);
+		/** @type {ModScriptRecord|undefined} */
 		const record = records[0];
 		if (!record) return null;
 		const insideScripts = isPathInsideDirectoryCaseInsensitive(absolutePath, record.scriptsDirectory);
@@ -436,6 +616,10 @@ class WorkspaceIndex {
 			manifestPath: record.manifestPath,
 			isModScript,
 			scriptIndex,
+			isLoaded: scriptIndex >= 0,
+			legacyIni: record.legacyIni,
+			manifestType: record.manifestType,
+			scriptsDeclared: record.scriptsDeclared,
 			scripts: record.scripts,
 			visibleScripts
 		};
@@ -466,27 +650,195 @@ class WorkspaceIndex {
 	}
 
 	/**
-	 * Returns current-file include directives whose targets are mod scripts.
-	 * Those scripts are loaded through mod.json and should not be included manually.
+	 * Returns include directives in a mod script that violate mod include rules.
+	 * Same-mod scripts under the current `scripts/` directory are valid and participate
+	 * in the effective load order. All outside includes, including engine scripts, are errors.
 	 * @param {{fsPath?:string,path?:string}|{toString():string}} uri Source document URI.
-	 * @returns {Array<{path:string,offset:number,pathOffset:number,pathEnd:number}>} Mod-script include directives.
+	 * @returns {Array<{path:string,offset:number,pathOffset:number,pathEnd:number,targetPath:string}>} Invalid include directives.
 	 */
 	getModScriptIncludes(uri) {
+		/** @type {string|undefined} */
 		const filePath = uri && (uri.fsPath || uri.path);
 		if (!filePath) return [];
+		/** @type {ReturnType<WorkspaceIndex["getModScriptInfo"]>} */
+		const sourceInfo = this.getModScriptInfo(uri);
+		if (!sourceInfo || !sourceInfo.isModScript) return [];
+		/** @type {string} */
 		const canonicalPath = path.resolve(filePath).toLowerCase();
-		const edges = this.workspaceIncludeGraph.get(canonicalPath) || [];
-		return edges.filter(edge => {
-			const info = this.getModScriptInfo(edge.targetPath);
-			return Boolean(info && info.isModScript);
-		}).map(edge => ({
-			path: edge.path,
-			offset: edge.offset,
-			pathOffset: edge.pathOffset,
-			pathEnd: edge.pathEnd
-		}));
+		/** @type {WorkspaceFileRecord|undefined} */
+		const record = this.workspaceFileRecords.get(canonicalPath);
+		/** @type {string} */
+		const sourceText = record?.text || "";
+		/** @type {Array<{path:string,offset:number,pathOffset:number,pathEnd:number}>} */
+		const directIncludes = parseIncludeDirectives(sourceText);
+		/** @type {Array<{uri?:{fsPath?:string,path?:string}}>} */
+		const workspaceFolders = this.vscode.workspace.workspaceFolders || [];
+		return directIncludes.flatMap(include => {
+			/** @type {string|null} */
+			const targetPath = resolveIncludedFilePath(filePath, include.path, workspaceFolders);
+			/** @type {boolean} */
+			const isLocalScript = Boolean(targetPath &&
+				isPathInsideDirectoryCaseInsensitive(targetPath, sourceInfo.scriptsDirectory) &&
+				path.extname(targetPath).toLowerCase() === ".lgc");
+			if (isLocalScript) return [];
+			return [{
+				path: include.path,
+				offset: include.offset,
+				pathOffset: include.pathOffset,
+				pathEnd: include.pathEnd,
+				targetPath: targetPath || path.resolve(path.dirname(filePath), include.path.replace(/[\\/]+/g, path.sep))
+			}];
+		});
 	}
 
+	/**
+	 * Returns include directives in the current mod script whose recursive include closure cycles back to it.
+	 * @param {{fsPath?:string,path?:string}|{toString():string}} uri Source document URI.
+	 * @returns {Array<{path:string,offset:number,pathOffset:number,pathEnd:number,cycle:Array<string>}>} Cycle-producing root includes.
+	 */
+	getModIncludeCycles(uri) {
+		const filePath = uri && (uri.fsPath || uri.path);
+		if (!filePath) return [];
+		const info = this.getModScriptInfo(uri);
+		if (!info || !info.isModScript) return [];
+		const sourcePath = path.resolve(filePath).toLowerCase();
+		const directEdges = this.workspaceIncludeGraph.get(sourcePath) || [];
+		const result = [];
+		for (const direct of directEdges) {
+			if (!isPathInsideDirectoryCaseInsensitive(direct.targetPath, info.scriptsDirectory)) continue;
+			const targetPath = path.resolve(direct.targetPath).toLowerCase();
+			const visited = new Set();
+			const findPath = (currentPath, chain) => {
+				if (currentPath === sourcePath) return chain;
+				if (visited.has(currentPath)) return null;
+				visited.add(currentPath);
+				for (const edge of this.workspaceIncludeGraph.get(currentPath) || []) {
+					const nextPath = path.resolve(edge.targetPath).toLowerCase();
+					if (!isPathInsideDirectoryCaseInsensitive(nextPath, info.scriptsDirectory)) continue;
+					const found = findPath(nextPath, [...chain, nextPath]);
+					if (found) return found;
+				}
+				return null;
+			};
+			const cycle = findPath(targetPath, [sourcePath, targetPath]);
+			if (cycle) result.push({
+				path: direct.path,
+				offset: direct.offset,
+				pathOffset: direct.pathOffset,
+				pathEnd: direct.pathEnd,
+				cycle: cycle.map(item => this.workspaceFileRecords.get(item)?.source || path.basename(item))
+			});
+		}
+		return result;
+	}
+
+	/**
+	 * Resolves the current mod's declared required and optional dependencies to sibling mod records.
+	 * Function and global-variable maps contain declarations from scripts actually loaded by that mod.
+	 * @param {{fsPath?:string,path?:string}|{toString():string}|string} uriOrPath Document URI or path.
+	 * @returns {{modId:string,dependencies:Array<{id:string,optional:boolean,exists:boolean,functions:Map<string,import("./models").LgcFunction>,variables:Map<string,import("./models").VariableDeclaration>,modDirectory:string|null}>,missingRequired:string[]}|null} Dependency context.
+	 */
+	getModDependencyInfo(uriOrPath) {
+		const info = this.getModScriptInfo(uriOrPath);
+		if (!info) return null;
+		/** @type {ModScriptRecord|undefined} */
+		const currentRecord = this.modScriptRecords.get(info.modDirectoryKey);
+		if (!currentRecord) return null;
+		/** @type {Array<{id:string,optional:boolean,exists:boolean,functions:Map<string,import("./models").LgcFunction>,variables:Map<string,import("./models").VariableDeclaration>,modDirectory:string|null}>} */
+		const dependencies = [];
+		/** @type {string[]} */
+		const missingRequired = [];
+		for (const dependency of currentRecord.dependencyEntries || []) {
+			/** @type {string|null} */
+			const siblingDirectory = resolveSiblingModDirectory(path.dirname(currentRecord.modDirectory), dependency.id);
+			/** @type {string} */
+			const dependencyKey = siblingDirectory ? path.resolve(siblingDirectory).toLowerCase() : "";
+			/** @type {ModScriptRecord|null} */
+			const dependencyRecord = dependencyKey ? this.modScriptRecords.get(dependencyKey) || null : null;
+			/** @type {Map<string,import("./models").LgcFunction>} */
+			const functions = new Map();
+			/** @type {Map<string,import("./models").VariableDeclaration>} */
+			const variables = new Map();
+			if (dependencyRecord) {
+				for (const script of dependencyRecord.scripts) {
+					/** @type {WorkspaceFileRecord|undefined} */
+					const record = this.workspaceFileRecords.get(script.canonicalPath);
+					for (const fn of record?.parsed?.functions || []) {
+						if (fn.bodyOpenOffset === null || fn.bodyOpenOffset === undefined) continue;
+						functions.set(fn.name, fn);
+					}
+					for (const [name, declarations] of record?.parsed?.variables || []) {
+						/** @type {import("./models").VariableDeclaration|undefined} */
+						const globalDeclaration = declarations.find(declaration =>
+							declaration.scope && declaration.scope.depth === 0 && !declaration.isLocal);
+						if (globalDeclaration && !variables.has(name)) variables.set(name, globalDeclaration);
+					}
+				}
+			}
+			/** @type {boolean} */
+			const exists = Boolean(dependencyRecord);
+			if (!exists && !dependency.optional) missingRequired.push(dependency.id);
+			dependencies.push({ id: dependency.id, optional: dependency.optional, exists, functions, variables, modDirectory: dependencyRecord?.modDirectory || null });
+		}
+		return { modId: path.basename(currentRecord.modDirectory), dependencies, missingRequired };
+	}
+
+	/**
+	 * Returns global mod variables referenced by any loaded script in the current mod.
+	 * Local declarations are ignored as cross-file uses; the result supports unused-global decorations.
+	 * @param {{fsPath?:string,path?:string}|{toString():string}} uri Current script URI.
+	 * @returns {Set<string>} Names of global variables referenced in any loaded script of this mod.
+	 */
+	getUsedModGlobalNames(uri) {
+		const info = this.getModScriptInfo(uri);
+		/** @type {Set<string>} */
+		const result = new Set();
+		if (!info) return result;
+		const rootRecord = this.modScriptRecords.get(info.modDirectoryKey);
+		if (!rootRecord) return result;
+		const participatingScripts = rootRecord.scripts.slice();
+		const currentPath = typeof uri === "string" ? uri : uri && (uri.fsPath || uri.path);
+		if (currentPath) {
+			const canonicalCurrentPath = path.resolve(currentPath).toLowerCase();
+			if (!participatingScripts.some(script => script.canonicalPath === canonicalCurrentPath)) {
+				const currentScript = rootRecord.availableScripts.find(script => script.canonicalPath === canonicalCurrentPath);
+				if (currentScript) participatingScripts.push(currentScript);
+			}
+		}
+		/** @type {Set<string>} */
+		const globalNames = new Set();
+		/** @type {Map<string,Set<number>>} */
+		const declarationOffsets = new Map();
+		for (const script of participatingScripts) {
+			const record = this.workspaceFileRecords.get(script.canonicalPath);
+			if (!record) continue;
+			for (const declarations of record.parsed.variables.values()) {
+				for (const declaration of declarations) {
+					if (!declaration.scope || declaration.scope.depth !== 0 || !declaration.token) continue;
+					globalNames.add(declaration.name);
+					if (!declarationOffsets.has(script.canonicalPath)) declarationOffsets.set(script.canonicalPath, new Set());
+					declarationOffsets.get(script.canonicalPath).add(declaration.token.start);
+				}
+			}
+		}
+		for (const script of participatingScripts) {
+			const record = this.workspaceFileRecords.get(script.canonicalPath);
+			if (!record) continue;
+			const excluded = declarationOffsets.get(script.canonicalPath) || new Set();
+			const tokens = record.parsed.tokens || [];
+			for (let index = 0; index < tokens.length; index++) {
+				const token = tokens[index];
+				if (token.type !== "identifier" || !globalNames.has(token.value) || excluded.has(token.start) ||
+					[".", "->"].includes(tokens[index - 1]?.value) || tokens[index + 1]?.value === "(") continue;
+				const lineStart = record.text.lastIndexOf("\n", token.start - 1) + 1;
+				if (/^\s*#/.test(record.text.slice(lineStart, token.start))) continue;
+				const resolved = resolveVariable(record.parsed.variables, token.value, token.start);
+				if (resolved && resolved.scope && resolved.scope.depth > 0) continue;
+				result.add(token.value);
+			}
+		}
+		return result;
+	}
 	/**
 	 * Collects every macro exported by a file and its included files, in preprocessor order.
 	 * This helper deliberately does not inherit definitions from files which include the target.
@@ -796,6 +1148,7 @@ class WorkspaceIndex {
 				...files,
 				...openDocuments.map(document => document.uri)
 			];
+			/** @type {Map<string, ModScriptRecord>} */
 			const nextModScriptRecords = new Map();
 			for (const candidateUri of candidateUris) {
 				const candidatePath = candidateUri && (candidateUri.fsPath || candidateUri.path);
@@ -807,9 +1160,31 @@ class WorkspaceIndex {
 					nextModScriptRecords.set(key, readModScriptRecord(modRoot, this.vscode, this.vscode.workspace));
 				}
 			}
+			// Resolve declared and optional sibling dependencies before queueing their scripts.
+			/** @type {ModScriptRecord[]} */
+			const pendingModRecords = [...nextModScriptRecords.values()];
+			/** @type {Set<string>} */
+			const inspectedModDirectories = new Set(nextModScriptRecords.keys());
+			while (pendingModRecords.length) {
+				/** @type {ModScriptRecord|undefined} */
+				const currentRecord = pendingModRecords.shift();
+				if (!currentRecord) continue;
+				for (const dependency of currentRecord.dependencyEntries || []) {
+					const siblingDirectory = resolveSiblingModDirectory(path.dirname(currentRecord.modDirectory), dependency.id);
+					if (!siblingDirectory) continue;
+					const dependencyRoot = findModRootForPath(path.join(siblingDirectory, "scripts", "__mod_probe__.lgc"));
+					if (!dependencyRoot) continue;
+					const dependencyKey = path.resolve(dependencyRoot.modDirectory).toLowerCase();
+					if (inspectedModDirectories.has(dependencyKey)) continue;
+					inspectedModDirectories.add(dependencyKey);
+					const dependencyRecord = readModScriptRecord(dependencyRoot, this.vscode, this.vscode.workspace);
+					nextModScriptRecords.set(dependencyKey, dependencyRecord);
+					pendingModRecords.push(dependencyRecord);
+				}
+			}
 			const listedModScriptPaths = new Set();
 			for (const modRecord of nextModScriptRecords.values()) {
-				for (const script of modRecord.scripts) listedModScriptPaths.add(script.canonicalPath);
+				for (const script of modRecord.availableScripts) listedModScriptPaths.add(script.canonicalPath);
 			}
 			const openDocumentsByPath = new Map();
 			for (const document of openDocuments) {
@@ -833,7 +1208,7 @@ class WorkspaceIndex {
 				if (filePath) queuedPaths.add(path.resolve(filePath).toLowerCase());
 			}
 			for (const modRecord of nextModScriptRecords.values()) {
-				for (const script of modRecord.scripts) {
+				for (const script of modRecord.availableScripts) {
 					const resolvedPath = resolveCaseInsensitiveFilePath(script.path);
 					if (!resolvedPath) continue;
 					script.path = resolvedPath;
@@ -942,6 +1317,7 @@ class WorkspaceIndex {
 				}
 			}
 
+			for (const modRecord of nextModScriptRecords.values()) finalizeModScriptOrder(modRecord, nextIncludeGraph);
 			this.workspaceFunctions = nextFunctions;
 			this.workspaceFunctionEntries = nextFunctionEntries;
 			this.workspaceConstants = nextConstants;

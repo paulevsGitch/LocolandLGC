@@ -1,1 +1,3 @@
 builds/*
+lgc-test-mods/*
+!lgc-test-mods/.gitkeep

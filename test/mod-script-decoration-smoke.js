@@ -63,6 +63,38 @@ assert.strictEqual(decoration.color.id, "list.warningForeground", "the Explorer 
 assert.strictEqual(provider.provideFileDecoration(declaredUri), undefined,
 	"scripts listed in mod.json must not receive a warning decoration");
 
+const helperMod = path.join(root, "helper-mod");
+const helperScripts = path.join(helperMod, "scripts");
+fs.mkdirSync(helperScripts, { recursive: true });
+fs.writeFileSync(path.join(helperMod, "mod.json"), JSON.stringify({ scripts: ["entry.lgc"] }), "utf8");
+fs.writeFileSync(path.join(helperScripts, "entry.lgc"), '#include "helper.lgc"\n', "utf8");
+const helperScript = path.join(helperScripts, "helper.lgc");
+fs.writeFileSync(helperScript, "void Helper() {}", "utf8");
+assert.strictEqual(provider.provideFileDecoration({ fsPath: helperScript, toString() { return `file://${helperScript}`; } }), undefined,
+	"an unlisted helper included by a loaded script must not receive a missing-manifest warning");
+
+const automaticMod = path.join(root, "automatic-mod");
+const automaticScripts = path.join(automaticMod, "scripts");
+fs.mkdirSync(automaticScripts, { recursive: true });
+fs.writeFileSync(path.join(automaticMod, "mod.json"), JSON.stringify({ id: "automatic-mod" }), "utf8");
+const automaticScript = path.join(automaticScripts, "automatic.lgc");
+fs.writeFileSync(automaticScript, "void Automatic() {}", "utf8");
+assert.strictEqual(provider.provideFileDecoration({ fsPath: automaticScript, toString() { return `file://${automaticScript}`; } }), undefined,
+	"omitting the scripts section must load all scripts and must not show unregistered-script warnings");
+
+const legacyMod = path.join(root, "legacy-mod");
+const legacyScripts = path.join(legacyMod, "scripts");
+fs.mkdirSync(legacyScripts, { recursive: true });
+const legacyManifest = path.join(legacyMod, "mod.ini");
+const legacyScript = path.join(legacyScripts, "legacy.lgc");
+fs.writeFileSync(legacyManifest, "[mod]\n", "utf8");
+fs.writeFileSync(legacyScript, "void Legacy() {}", "utf8");
+const legacyDecoration = provider.provideFileDecoration({ fsPath: legacyManifest, toString() { return `file://${legacyManifest}`; } });
+assert(legacyDecoration && legacyDecoration.tooltip.includes("mod_convert.py"),
+	"mod.ini must receive a deprecation warning recommending the official converter");
+assert.strictEqual(provider.provideFileDecoration({ fsPath: legacyScript, toString() { return `file://${legacyScript}`; } }), undefined,
+	"mod.ini scripts load alphabetically and must not be flagged as missing from a scripts array");
+
 const nestedRoot = path.join(root, "nested-mod-folder");
 const nestedScripts = path.join(nestedRoot, "scripts");
 fs.mkdirSync(nestedScripts, { recursive: true });

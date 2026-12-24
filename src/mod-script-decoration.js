@@ -21,10 +21,20 @@ function getModScriptContext(scriptPath) {
 		if (path.basename(directory).toLowerCase() === "scripts") {
 			/** @type {string} */
 			const modDirectory = path.dirname(directory);
-			return {
+			const jsonPath = path.join(modDirectory, "mod.json");
+			const iniPath = path.join(modDirectory, "mod.ini");
+			if (fs.existsSync(jsonPath)) return {
 				scriptsDirectory: directory,
 				modDirectory,
-				manifestPath: path.join(modDirectory, "mod.json"),
+				manifestPath: jsonPath,
+				legacyIni: false,
+				scriptName: path.basename(scriptPath)
+			};
+			if (fs.existsSync(iniPath)) return {
+				scriptsDirectory: directory,
+				modDirectory,
+				manifestPath: iniPath,
+				legacyIni: true,
 				scriptName: path.basename(scriptPath)
 			};
 		}
@@ -38,21 +48,56 @@ function getModScriptContext(scriptPath) {
  * Entries must match the script basename, including `.lgc`, as required by the mod format.
  *
  * @param {string} manifestText UTF-8 contents of `mod.json`.
- * @returns {Set<string>|null} Lower-case declared script basenames, or `null` for invalid JSON.
+ * @returns {Set<string>|null} Lower-case declared basenames; null means the section is absent or invalid.
  */
 function parseDeclaredModScripts(manifestText) {
 	try {
-		/** @type {{scripts?:unknown}|null} */
-		const manifest = JSON.parse(String(manifestText || ""));
-		if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) return null;
-		/** @type {unknown[]} */
-		const scripts = Array.isArray(manifest.scripts) ? manifest.scripts : [];
-		/** @type {Set<string>} */
-		const declaredScripts = new Set(scripts.filter(item => typeof item === "string").map(item => item.trim().toLowerCase()));
-		return declaredScripts;
+		/** @type {unknown} */
+		const parsed = JSON.parse(String(manifestText || ""));
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+		/** @type {Record<string, unknown>} */
+		const manifest = /** @type {Record<string, unknown>} */ (parsed);
+		if (!Object.prototype.hasOwnProperty.call(manifest, "scripts")) return null;
+		if (!Array.isArray(manifest.scripts)) return null;
+		return new Set(manifest.scripts.filter(item => typeof item === "string").map(item => item.trim().toLowerCase()));
 	} catch (_error) {
 		return null;
 	}
+}
+
+/**
+ * Determines whether an unlisted script is loaded through a recursive same-mod include chain.
+ * Only scripts explicitly listed in a present `scripts` array are traversal roots.
+ *
+ * @param {string} targetPath Candidate helper script path.
+ * @param {string} scriptsDirectory Mod scripts directory.
+ * @param {Set<string>} declaredScripts Explicit script basenames from mod.json.
+ * @returns {boolean} Whether a loaded script includes the candidate, directly or recursively.
+ */
+function isIncludedByLoadedModScript(targetPath, scriptsDirectory, declaredScripts) {
+	const canonicalTarget = path.resolve(targetPath).toLowerCase();
+	const scripts = [...declaredScripts].map(name => path.join(scriptsDirectory, name));
+	const visited = new Set();
+	const includePattern = /^\s*#\s*include\s*["<]([^">]+)[">]/gm;
+	const visit = filePath => {
+		const canonicalPath = path.resolve(filePath).toLowerCase();
+		if (canonicalPath === canonicalTarget) return true;
+		if (visited.has(canonicalPath)) return false;
+		visited.add(canonicalPath);
+		let text;
+		try { text = fs.readFileSync(filePath, "utf8"); }
+		catch (_error) { return false; }
+		includePattern.lastIndex = 0;
+		let match;
+		while ((match = includePattern.exec(text)) !== null) {
+			const candidate = path.resolve(path.dirname(filePath), match[1].replace(/[\/]/g, path.sep));
+			const relative = path.relative(path.resolve(scriptsDirectory), candidate);
+			if (relative.startsWith("..") || path.isAbsolute(relative) || path.extname(candidate).toLowerCase() !== ".lgc") continue;
+			if (visit(candidate)) return true;
+		}
+		return false;
+	};
+	return scripts.some(scriptPath => visit(scriptPath));
 }
 
 /**
@@ -101,9 +146,14 @@ class ModScriptDecorationProvider {
 	provideFileDecoration(uri) {
 		/** @type {string|undefined} */
 		const scriptPath = uri && uri.fsPath;
+		if (scriptPath && path.basename(scriptPath).toLowerCase() === "mod.ini" && fs.existsSync(path.join(path.dirname(scriptPath), "scripts"))) {
+			return new this.vscode.FileDecoration("!",
+				"mod.ini is a deprecated mod format. Migrate to mod.json with the official mod_convert.py script.",
+				new this.vscode.ThemeColor("list.warningForeground"));
+		}
 		/** @type {ReturnType<typeof getModScriptContext>} */
 		const context = getModScriptContext(scriptPath);
-		if (!context) return undefined;
+		if (!context || context.legacyIni) return undefined;
 		/** @type {string} */
 		const manifestKey = path.resolve(context.manifestPath).toLowerCase();
 		if (!this.urisByManifest.has(manifestKey)) this.urisByManifest.set(manifestKey, new Map());
@@ -130,7 +180,8 @@ class ModScriptDecorationProvider {
 			}
 			this.manifestCache.set(manifestKey, { mtimeMs: stat.mtimeMs, size: stat.size, scripts: declaredScripts });
 		}
-		if (!declaredScripts || declaredScripts.has(context.scriptName.toLowerCase())) return undefined;
+		if (!declaredScripts || declaredScripts.has(context.scriptName.toLowerCase()) ||
+			isIncludedByLoadedModScript(scriptPath, context.scriptsDirectory, declaredScripts)) return undefined;
 		return new this.vscode.FileDecoration(
 			"!",
 			`This mod script is not listed in ${path.basename(context.modDirectory)}/mod.json under the "scripts" array. Add "${context.scriptName}" to mod.json.`,
@@ -177,6 +228,7 @@ class ModScriptDecorationProvider {
 module.exports = {
 	getModScriptContext,
 	parseDeclaredModScripts,
+	isIncludedByLoadedModScript,
 	isModScriptDeclared,
 	ModScriptDecorationProvider
 };

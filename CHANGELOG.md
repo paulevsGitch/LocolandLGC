@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.3.0 — Mod loading, dependencies and language semantics
+
+- Treat every `.lgc` file under a mod `scripts/` directory as a mod script when `mod.json` or legacy `mod.ini` exists beside that directory.
+- Allow `mod.json` to omit `scripts`; when omitted, scripts load alphabetically with same-mod include dependencies placed before importers. An explicit `scripts` list remains ordered, and recursively included helper scripts join the load order.
+- Recognise legacy `mod.ini`, load its scripts alphabetically and show a migration warning recommending the official `mod_convert.py` tool.
+- Allow mod scripts to include other scripts from the same mod. Reject includes of standard game scripts from mods and report cyclic mod-script includes.
+- Validate required and optional sibling-mod dependencies and support namespaced calls such as `another-mod-id::AnotherModFunction()`. Optional dependency calls must be guarded by `#ifdef MOD_ID`.
+- Reject calls to the restricted engine API functions which are unavailable to mods for multiplayer and sandbox safety.
+- Highlight unused mod globals, arrays and local variables; retain collision checks for duplicate globals across mod scripts.
+- Accept typed declarations in `for` initializers and allow implicit string concatenation with numeric values, including `"a" + 5`.
+- Update language notes and add an optional mod test runner plus a VS Code task for `<root>/lgc-test-mods`; mod fixtures are ignored by Git and do not gate the regular build or test suite.
+- Refine `MapLoop()` documentation: it runs once per game step and does not run while the Escape menu is open.
+- Refactor obsolete mixed string/integer analysis and add regression coverage for mod loading, dependency calls, forbidden APIs, loop declarations and string concatenation.
+- Reject unresolved or external `#include` directives in mod scripts, including short names which do not resolve to an existing `.lgc` file inside the same mod's `scripts/` directory.
+- Reject `extern` declarations in mod scripts and reserve declaration names beginning with `mod_` or `MOD_` for the runtime.
+- Resolve cross-mod global-variable references with `mod-id::GlobalName`, applying the same dependency declaration and optional `#ifdef MOD_ID` rules as cross-mod function calls.
+- Use only the mod's effective loaded script set when building dependency exports and reporting test results; the optional mod test runner now distinguishes candidate scripts from scripts rejected by error diagnostics.
+- Verify the 0.3.0 rules against the external `x6a`–`x6h` mod fixture set without adding those fixtures to the repository.
+- Allow `npm run test:mods -- <path>` to inspect an external mod-fixture directory; report candidate and rejected scripts separately so negative fixtures reflect engine compile outcomes without becoming build failures.
+
 ## 0.2.6 — Ordered mod scripts and map entry points
 
 - Treat every `.lgc` file under a `scripts` directory as a mod script when `mod.json` exists directly above that directory.

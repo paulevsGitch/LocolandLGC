@@ -4,21 +4,24 @@ Language support for Locoland `.lgc` scripts.
 
 ## Features
 
+**Version 0.3.0** adds ordered mod-script loading, dependency-aware cross-mod calls, mod sandbox diagnostics, an optional mod test runner, and updated loop/string-expression semantics.
+
+
 - TextMate syntax highlighting for comments, strings, numeric literals, preprocessor directives, keywords, types, functions and engine constants.
 - IntelliSense for the engine API extracted from the supplied `export.lgc`, including function signatures, optional parameters and English hover documentation.
 - Completion and hover data for commonly used helpers from the supplied script set (`basefunctions.lgc`, `ai_functions.lgc`, capture, environment, weather and reinforcement scripts).
 - Workspace indexing of `.lgc` files for user-defined functions and `#define` constants.
 - Preprocessor completion after `#` is limited to the supported `define` and `include` directives.
-- Mod-script support: load scripts in `mod.json` order, check cross-script global collisions, flag manual includes of mod scripts and mark unregistered scripts in the Explorer.
+- Mod support for `mod.json` and legacy `mod.ini`, including ordered script loading, same-mod include dependencies, cross-mod function calls, sandbox restrictions, and manifest diagnostics.
 - Signature help, Go To Definition for labels, variables, constants and workspace functions, plus workspace symbol search.
 - Support for `goto` statements and labels; unsupported `continue` statements receive an error diagnostic.
-- Static diagnostics for unsupported `continue` statements and ternary operators, unmatched delimiters, undeclared variables and unknown types, case-sensitive function names and declaration order, function arity and argument types, assignments to explicitly typed variables, non-constant variable initializers, unsupported `int` declarations in `for` headers, invalid comma separators in `for` clauses, duplicate variable/constant declarations, repeated assignment operators, repeated type names in declarations, mixed string/integer addition, premature statement terminators inside unfinished expressions, scalar variables used with array indexing and likely missing statement semicolons.
+- Static diagnostics for unsupported `continue` statements and ternary operators, unmatched delimiters, undeclared variables and unknown types, case-sensitive function names and declaration order, function arity and argument types, assignments to explicitly typed variables, non-constant variable initializers, valid declarations in `for` headers, invalid comma separators in `for` clauses, duplicate variable/constant declarations, repeated assignment operators, repeated type names in declarations, string and numeric concatenation, premature statement terminators inside unfinished expressions, scalar variables used with array indexing and likely missing statement semicolons.
 - Function-name collision diagnostics for duplicate definitions, unsupported overloads and user functions that reuse engine API names. The checker recognizes `#ifndef FunctionName` fallback declarations used by the supplied script library.
 - Scope-aware **F2** renaming for variables, labels, user-defined `#define` constants and user-defined functions. Standard engine API symbols are reserved, and variable and label references follow their lexical or function scope.
 - Snippets for functions, control flow, unit iteration, train iteration and common `Action()` patterns.
 - Configurable source formatting for whole documents and selected ranges, with indentation, brace placement, operator spacing, parenthesis spacing, comma spacing, blank-line and `switch` label options. Array initializers with fewer than 50 elements stay on one line; larger arrays wrap after each 20 elements. Formatting preserves string literals, comments and preprocessor directives.
 - Context-ranked variable completion: local variables and parameters first, then current-script symbols, included scripts, standard globals and engine constants.
-- Separate configurable foreground colours for `int` and `string` variables and parameters, plus special mod entry points `MapInit` and `MapLoop`.
+- Separate configurable foreground colours for `int` and `string` variables and parameters, plus special mod entry points `MapInit` and `MapLoop`. `MapLoop` runs once per game step and is paused while the Escape menu is open.
 
 ## Install from source
 
@@ -35,18 +38,36 @@ npx @vscode/vsce package --out "./builds"
 
 The runtime itself uses only the VS Code API and Node.js built-ins.
 
+### Tests
+
+Run the required regression suite with `npm test`. Optional mod fixtures are kept outside the normal test gate under `<root>/lgc-test-mods`; put each test mod in its own subfolder with `mod.json` or `mod.ini` and a `scripts/` directory. Run `npm run test:mods` or use **LGC: Test Mods** from VS Code Tasks. To inspect another external fixture folder without copying it into the repository, pass its path with `npm run test:mods -- <path>`. The runner reports candidate scripts, diagnostics and scripts which would be rejected by an error; intentional negative fixtures do not fail the regular build or test suite.
+
 ## Mod script support
 
-A folder is treated as a mod when it contains both `mod.json` and a `scripts` directory at the same level. Every `.lgc` file inside that `scripts` directory is treated as a mod script. The manifest controls which scripts are loaded and their order:
+A folder is treated as a mod when it contains a `scripts/` directory and either `mod.json` or the legacy `mod.ini` beside it. Every `.lgc` file directly inside `scripts/` is treated as a mod script.
 
-- The `scripts` array in `mod.json` must list each script by filename, including its `.lgc` extension and without a directory path.
-- Scripts are loaded in the exact order in the manifest. A mod script sees its own declarations and declarations from scripts listed before it; declarations from later scripts are not visible yet.
-- A map or other LGC script elsewhere inside the same mod folder sees declarations from all listed scripts in manifest order.
-- Global variables declared by different mod scripts are checked for collisions because all mod scripts share one global namespace.
-- `#include` of a mod script is reported as a warning. Mod scripts are loaded through `mod.json` and should not be included manually; a manual include cannot make a later manifest script visible early.
-- `#include` completion does not offer mod scripts. It offers `.lgc` files from the current folder when the current file is outside a mod `scripts` directory, and standard game scripts under `maps/script` from either context.
-- A `.lgc` file inside `scripts` that is not listed in `mod.json` is marked with a yellow `!` decoration in the VS Code Explorer. The decoration's tooltip explains that the script is not registered in `mod.json`.
-- A mod script can define `MapInit()` and `MapLoop()`. The game calls `MapInit()` once when the map starts and calls `MapLoop()` every frame. These entry points use a separate configurable peach foreground colour.
+### Script loading
+
+- When `mod.json` contains a `scripts` array, the array defines the load order. Entries are basenames with the `.lgc` extension and no path. A script sees its own declarations and declarations from earlier loaded scripts, but not later ones.
+- When `mod.json` has no `scripts` property, this is valid: all scripts are loaded alphabetically, with same-mod `#include` dependencies placed before the scripts that include them.
+- With an explicit `scripts` array, an unlisted helper script is also loaded when a loaded same-mod script includes it. Otherwise an unlisted script is not loaded and keeps the yellow Explorer warning.
+- A mod using `mod.ini` is treated as a mod and all its scripts load alphabetically. The extension warns that `mod.ini` is deprecated and recommends migration with the official `mod_convert.py` utility.
+- A map script outside the mod's `scripts/` folder sees all scripts loaded for that mod. Global variables declared in different mod scripts share a namespace; duplicate names are errors. Unused mod globals and arrays are eligible for grey highlighting.
+
+### Includes and dependencies
+
+- Mod scripts may include other `.lgc` files from the same mod's `scripts/` directory. Includes determine helper-script load order. Cycles in same-mod includes are errors.
+- A mod script may not include a standard game script or a file outside its own `scripts/` directory; doing so is an error because the game excludes that mod script from loading.
+- Include completion does not suggest mod scripts. It offers non-mod `.lgc` files from the current folder when applicable and standard game scripts from `maps/script`.
+- Cross-mod functions and global variables use `mod-id::FunctionName()` and `mod-id::GlobalName`. The target mod must be listed in `depends` or `optional` in the caller's `mod.json`. Required dependency ids are resolved to sibling mod directories; a missing required mod is reported both in `mod.json` and in the script. Only declarations from scripts actually loaded by the dependency are exported.
+- Optional dependency function calls and global-variable references must be inside `#ifdef MOD_ID` / `#endif`, where the id is upper-case and punctuation is replaced with underscores. For example, `weather-lib` uses `#ifdef WEATHER_LIB`.
+- A mod script may not use `extern`: engine and OpenLocoland API functions are already available to mods and must not be redeclared as external functions.
+- Mod declarations may not use names beginning with `mod_` or `MOD_`; this prefix is reserved by OpenLocoland.
+- The extension rejects calls to the restricted engine API functions that are unavailable to mods for multiplayer and sandbox safety. The complete restricted list is: `GetKey`, `GetInputX`, `GetInputY`, `GetInputState`, `GetScreenInputX`, `GetScreenInputY`, `MouseScreenX`, `MouseScreenY`, `MenuNVidUnderCursor`, `MenuNDirUnderCursor`, `MenuLClick`, `MenuRClick`, `SetMouseClick`, `GetScrollType`, `ScreenX`, `ScreenY`, `ToScreenX`, `ToScreenY`, `IsPlayMusic`, `IsPlayMovie`, `GetEffectState`, `GetString`, `GetReg`, `SetReg`, `DelReg`, `GetDefaultRegPath`, `FOpen`, `FCreate`, `FRead`, `FWrite`, `FEof`, `FClose`, `Load`, `Save`, `SaveDemo`, `MenuLoad`, `Exec`, `Exit`, `GetNetInfo`, `Send`, `Receive`, `SetNet`, `GetNetKey`, `GetNetInputState`, `ModCount`, `ModName` and `ModState`.
+
+### Map entry points
+
+A mod script can define `MapInit()` and `MapLoop()`. The game calls `MapInit()` once when the current map starts. `MapLoop()` runs once per game step while the map is active; it does not run while the Escape menu is open. Both entry points use the configurable `lgc.colors.modFunction` foreground colour.
 
 For example, with this layout:
 
@@ -62,14 +83,14 @@ the `mod.json` entry should look like this:
 
 ```json
 {
-    "scripts": [
-        "shuffle_array.lgc",
-        "glowing_flowers.lgc"
-    ]
+	"scripts": [
+		"shuffle_array.lgc",
+		"glowing_flowers.lgc"
+	]
 }
 ```
 
-The file names are matched as listed; do not include `scripts/` or another path in the array.
+The file names are matched as listed; do not include `scripts/` or another path in the array. Required and optional sibling-mod dependencies can be declared with entries such as `"depends": ["plants >= 1.2"]` and `"optional": ["weather-lib"]`.
 
 ### Preprocessor directives and array dimensions (0.2.5)
 
@@ -143,7 +164,7 @@ Semantic syntax colours are configurable independently of the editor theme defau
 | `lgc.colors.goto` | `#d63fb5` | Foreground colour for `goto` keywords. |
 | `lgc.colors.label` | `#ff95e8` | Foreground colour for label declarations and `goto` targets. |
 | `lgc.colors.unusedLabel` | `#808080` | Foreground colour for labels without incoming `goto` statements. |
-| `lgc.colors.modFunction` | `#FFB07C` | Foreground colour for mod entry-point functions `MapInit` and `MapLoop`. |
+| `lgc.colors.modFunction` | `#FFB07C` | Foreground colour for mod entry-point functions `MapInit` and `MapLoop`. `MapLoop` runs once per game step and is paused while the Escape menu is open. |
 
 Example configuration using Allman braces and tabs:
 
@@ -171,7 +192,7 @@ The following settings are available under **Locoland Logic Script**. The test c
 | `lgc.analysis.checkArgumentTypes` | `true` | Check known `int`, `string` and `char` parameter types when the expression type is clear. |
 | `lgc.analysis.checkAssignments` | `true` | Check assignments to explicitly typed variables when both sides have known types. |
 | `lgc.analysis.checkConstantInitializers` | `true` | Report initializers that depend on runtime variables or function calls. Literal values, known `#define` values and constant array initializers are accepted. Unknown all-uppercase identifiers are treated as possible build-time defines. |
-| `lgc.analysis.checkForLoopIntDeclarations` | `true` | Report `for (int i = ...)`; declare `int i;` before the loop and assign `i` in the initializer. |
+| `lgc.analysis.checkForLoopIntDeclarations` | `true` | Retained for settings compatibility. Typed declarations such as `for (int i = 0; ...)` are valid and are not diagnosed. |
 | `lgc.analysis.checkSemicolons` | `true` | Report statement lines missing a terminating semicolon. Preprocessor directives and their backslash continuations are ignored. |
 | `lgc.analysis.checkForLoopSeparators` | `true` | Require exactly two top-level semicolons between the three clauses of a `for` header; extra separators and top-level commas are errors. |
 | `lgc.analysis.checkControlSyntax` | `true` | Report empty conditions in `if`, `while` and `switch`; empty `for (;;)` clauses remain valid. |
@@ -179,13 +200,13 @@ The following settings are available under **Locoland Logic Script**. The test c
 | `lgc.analysis.checkArrayDeclarations` | `true` | Require arrays to specify a size or provide an initializer, and require `=` before brace initializers. |
 | `lgc.analysis.checkArrayArguments` | `true` | Require whole arrays to be passed only to typed pointer parameters such as `int *values`; indexed elements remain valid for scalar parameters. |
 | `lgc.analysis.checkFunctionDeclarations` | `true` | Require untyped function declarations and explicitly typed parameters; accept typed pointer parameters and reject `[]` parameter declarators. |
-| `lgc.analysis.checkDuplicateDeclarations` | `true` | Report repeated variable declarations in the same scope, shadowing of declarations in enclosing function blocks and repeated `#define` names in the same preprocessor branch. Sibling blocks and separate functions may use the same local name. |
+| `lgc.analysis.checkDuplicateDeclarations` | `true` | Report repeated variable declarations in the same scope, shadowing of parameters or declarations in enclosing function blocks, and repeated `#define` names in the same preprocessor branch. Sibling blocks and separate functions may use the same local name. |
 | `lgc.analysis.checkRepeatedAssignmentOperators` | `true` | Report adjacent assignment operators such as `value = = expression`. |
 | `lgc.analysis.checkFunctionDeclarationOrder` | `true` | Require a function to be declared before its call; earlier prototypes and `#include`d scripts count. |
 | `lgc.analysis.checkUnknownVariables` | `true` | Report undeclared variables/values, including unknown names in function arguments. |
 | `lgc.analysis.checkUnknownTypes` | `true` | Report unsupported variable types such as `bool`. |
 | `lgc.analysis.checkRepeatedDeclarationTypes` | `true` | Require `int a, b;` instead of `int a, int b;`. |
-| `lgc.analysis.checkStringAdditionTypes` | `true` | Require `itoa(number)` before adding an integer to a string. |
+| `lgc.analysis.checkStringAdditionTypes` | `true` | Report adjacent string/expression operands that omit `+`. Numeric operands are converted implicitly in string concatenations; `itoa()` is optional. |
 | `lgc.analysis.checkFunctionNameCollisions` | `true` | Report duplicate definitions, overload attempts, collisions with engine API names and same-name declarations in other indexed workspace scripts. |
 | `lgc.analysis.strictUnknownFunctions` | `true` | Report calls not found in the engine API, current file or scripts included before the call. Function names are case-sensitive. |
 | `lgc.analysis.severity` | `Warning` | Default severity for static-analysis findings. |
@@ -219,7 +240,7 @@ For a simple, non-static local variable declaration, the diagnostic offers **Spl
 
 ### `for` loop variables
 
-LGC does not support declaring an `int` variable in a `for` initializer. This form is diagnosed:
+A typed declaration in the initializer is valid:
 
 ```c
 for (int i = 0; i < count; i++) {
@@ -227,16 +248,7 @@ for (int i = 0; i < count; i++) {
 }
 ```
 
-Declare the variable before the loop instead:
-
-```c
-int i;
-for (i = 0; i < count; i++) {
-    // ...
-}
-```
-
-The diagnostic explains that the declaration is interpreted as an assignment to a constant. This check can be disabled with `lgc.analysis.checkForLoopIntDeclarations`.
+The older `lgc.analysis.checkForLoopIntDeclarations` setting remains in the configuration for compatibility with existing user settings, but it no longer reports this form.
 
 ### Statement semicolons
 
@@ -308,14 +320,15 @@ Function names are case-sensitive. The API function is `Sin(time)`, not `sin(tim
 
 Identifiers used as values must resolve to a declared variable, parameter, known constant or `#define`. Unknown names in function arguments are errors. All-uppercase unresolved names remain exempt because game builds may provide conditional macros outside the editor workspace.
 
-LGC does not implicitly convert integers to strings during `+` concatenation. Use `itoa()` explicitly:
+LGC supports implicit conversion of numeric operands during `+` string concatenation:
 
 ```c
 string label;
-label = "Score: " + itoa(score);
+label = "Score: " + score;
+Log("a" + 5);
 ```
 
-The analyser reports mixed string/integer addition even when the destination variable is a string. Assignment and argument type mismatches are errors rather than warnings.
+A missing `+` between adjacent expressions is still an error. Assignment and argument type mismatches are errors rather than warnings.
 
 
 ## Standard header, macro styling and game-script validation
@@ -352,4 +365,4 @@ The mod manifest defines a shared, ordered script set. The first listed script c
 
 Global variables declared in multiple mod scripts are diagnosed as collisions. A `#include` that resolves to a mod script is warned because `mod.json` is the supported loading mechanism. Include completion offers only non-mod scripts: files in the current folder and standard game scripts from `maps/script`.
 
-`MapInit()` and `MapLoop()` are optional mod entry points. The game calls `MapInit()` once at map startup and `MapLoop()` once per frame. Their foreground colour is configured with `lgc.colors.modFunction` (default `#FFB07C`).
+As of 0.3.0, `MapInit()` and `MapLoop()` are optional mod entry points. The game calls `MapInit()` once at map startup and `MapLoop()` once per game step while active; `MapLoop()` is not called while the Escape menu is open. Their foreground colour is configured with `lgc.colors.modFunction` (default `#FFB07C`).

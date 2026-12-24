@@ -24,8 +24,39 @@ const {
 } = require("./syntax-checks");
 /** @type {typeof import("./label-highlighting")} */
 const { findMissingGotoTargets } = require("./label-highlighting");
+/** @type {typeof import("./mod-support")} */
+const {
+	findModQualifiedCalls, findModQualifiedReferences, isCallInsideModGuard, findForbiddenModFunctionCalls, modIdToDefine
+} = require("./mod-support");
 
 /** @typedef {Map<string, import("./models").VariableDeclaration[]>} VariableMap */
+/**
+ * A sibling mod declared in the current mod's `depends` or `optional` array.
+ * @typedef {object} ModDependencyEntry
+ * @property {string} id Dependency mod identifier.
+ * @property {boolean} optional Whether the dependency is optional.
+ * @property {boolean} exists Whether the sibling mod directory and manifest were found.
+ * @property {Map<string, import("./models").LgcFunction>} functions Exported functions from scripts loaded by the dependency.
+ * @property {Map<string, import("./models").VariableDeclaration>} variables Exported file-scope variables from scripts loaded by the dependency.
+ * @property {string|null} modDirectory Resolved dependency directory, or null when missing.
+ */
+/**
+ * Resolved required and optional dependencies for one mod script.
+ * @typedef {object} ModDependencyInfo
+ * @property {string} modId Current mod identifier.
+ * @property {ModDependencyEntry[]} dependencies Dependency records.
+ * @property {string[]} missingRequired Required dependency ids that could not be found.
+ */
+/**
+ * Additional compilation context supplied by the workspace index.
+ * @typedef {object} AnalyzerIncludeContext
+ * @property {Array<{path:string,by:string,resolvedPath?:string}>} [inheritedIncludes] Transitive include records visible to this document.
+ * @property {Array<{includeOffset:number,includes:Array<{path:string,by:string,resolvedPath:string}>}>} [nestedIncludes] Nested include groups used for duplicate-include diagnostics.
+ * @property {{isModScript:boolean,modDirectory:string,manifestPath:string,scriptsDirectory:string}} [modInfo] Mod ownership and script classification.
+ * @property {Array<{path:string,offset:number,pathOffset:number,pathEnd:number,targetPath:string}>} [modScriptIncludes] Invalid mod-script include directives.
+ * @property {Array<{path:string,offset:number,pathOffset:number,pathEnd:number,cycle:string[]}>} [modIncludeCycles] Mod include directives which create a cycle.
+ * @property {ModDependencyInfo} [modDependencies] Resolved sibling-mod dependencies.
+ */
 
 /**
  * Splits an expression at selected operators, ignoring operators inside nested groups.
@@ -234,12 +265,9 @@ function expressionType(tokens, variables, functions, constants, offset) {
 	const plusParts = splitTopLevel(list, new Set(["+"]));
 	if (plusParts.length) {
 		const types = plusParts.map(part => expressionType(part, variables, functions, constants, part[0] ? part[0].start : expressionOffset));
-		// LGC does not implicitly convert integer operands to strings for `+`.
-		// Keep the expression unknown here; the dedicated diagnostic below explains `itoa()`.
-		if (types.includes("string")) {
-			if (types.includes("int") || types.includes("unknown")) return "unknown";
-			return "string";
-		}
+		// LGC concatenates string and numeric operands implicitly. Once any operand is
+		// a string, the complete addition expression is inferred as a string.
+		if (types.includes("string")) return "string";
 		if (types.every(type => type === "int" || type === "char")) return "int";
 		return "unknown";
 	}
@@ -528,7 +556,7 @@ function parseIncludeDirectives(sourceText) {
 	while ((match = pattern.exec(sourceText)) !== null) {
 		const pathOffset = match.index + match[0].indexOf(match[1]);
 		result.push({
-			path: match[1].replace(/\\/g, "/").replace(/^\.\//, ""),
+			path: match[1].replace(/\\+/g, "/").replace(/^\.\//, ""),
 			offset: match.index,
 			pathOffset,
 			pathEnd: pathOffset + match[1].length
@@ -817,88 +845,6 @@ function findUnknownValueIdentifiers(tokens, parsed, constants, functions, sourc
 }
 
 /**
- * Returns the complete token range of the primary expression immediately left of `+`.
- * Parenthesized expressions, function calls and array reads are retained as one operand.
- * @param {import("./models").Token[]} tokens Token stream.
- * @param {number} plusIndex Index of a `+` token.
- * @returns {import("./models").Token[]} Left operand tokens.
- */
-function leftPlusOperand(tokens, plusIndex) {
-	let end = plusIndex;
-	let index = plusIndex - 1;
-	if (index < 0) return [];
-	if (tokens[index].value === ")") {
-		let depth = 0, open = -1;
-		for (let i = index; i >= 0; i--) {
-			if (tokens[i].value === ")") depth++;
-			else if (tokens[i].value === "(" && --depth === 0) { open = i; break; }
-		}
-		if (open >= 0) {
-			index = open;
-			if (open > 0 && tokens[open - 1].type === "identifier") index--;
-		}
-	} else if (tokens[index].value === "]") {
-		let depth = 0, open = -1;
-		for (let i = index; i >= 0; i--) {
-			if (tokens[i].value === "]") depth++;
-			else if (tokens[i].value === "[" && --depth === 0) { open = i; break; }
-		}
-		if (open > 0) index = open - 1;
-	} else {
-		while (index > 0 && ["+", "-", "!", "~"].includes(tokens[index - 1].value)) index--;
-	}
-	return tokens.slice(index, end);
-}
-
-/**
- * Returns the complete token range of the primary expression immediately right of `+`.
- * Parenthesized expressions, function calls and array reads are retained as one operand.
- * @param {import("./models").Token[]} tokens Token stream.
- * @param {number} plusIndex Index of a `+` token.
- * @returns {import("./models").Token[]} Right operand tokens.
- */
-function rightPlusOperand(tokens, plusIndex) {
-	let index = plusIndex + 1;
-	if (index >= tokens.length) return [];
-	if (tokens[index].value === "(") {
-		const close = findMatching(tokens, index, "(", ")");
-		return close >= 0 ? tokens.slice(index, close + 1) : [tokens[index]];
-	}
-	if (tokens[index].type === "identifier" && tokens[index + 1]?.value === "(") {
-		const close = findMatching(tokens, index + 1, "(", ")");
-		return close >= 0 ? tokens.slice(index, close + 1) : [tokens[index]];
-	}
-	if (tokens[index].type === "identifier" && tokens[index + 1]?.value === "[") {
-		const close = findMatching(tokens, index + 1, "[", "]");
-		return close >= 0 ? tokens.slice(index, close + 1) : [tokens[index]];
-	}
-	return [tokens[index]];
-}
-
-/**
- * Finds `string + int` and `int + string` expressions that require explicit conversion.
- * In LGC, use `itoa(number)` before concatenating a number with a string.
- * @param {import("./models").Token[]} tokens Semantic token stream.
- * @param {VariableMap} variables Current lexical variables.
- * @param {Map<string, import("./models").LgcFunction>} functions Visible function signatures.
- * @param {Map<string, import("./models").LgcConstant>} constants Known constants.
- * @returns {import("./models").Token[]} Plus tokens participating in invalid mixed additions.
- */
-function findMixedStringAdditionTokens(tokens, variables, functions, constants) {
-	const result = [];
-	for (let i = 0; i < tokens.length; i++) {
-		if (tokens[i].value !== "+") continue;
-		const left = leftPlusOperand(tokens, i);
-		const right = rightPlusOperand(tokens, i);
-		if (!left.length || !right.length) continue;
-		const leftType = expressionType(left, variables, functions, constants, left[0].start);
-		const rightType = expressionType(right, variables, functions, constants, right[0].start);
-		if ((leftType === "string" && rightType === "int") || (leftType === "int" && rightType === "string")) result.push(tokens[i]);
-	}
-	return result;
-}
-
-/**
  * Finds adjacent expression operands where a string literal is followed by another value
  * without the required concatenation operator. String literals used as assignments,
  * return values, arguments or comparisons are left untouched.
@@ -1105,7 +1051,7 @@ function findArrayArgumentToken(argument, variables, workspaceVariableEntries, i
  * @returns {Array<*>} VS Code diagnostics for the document.
  
  * @param {Array<string | {path:string, offset:number}> | null} visibilityIncludes Optional ordered include list used to resolve visible standard and workspace declarations.
- * @param {{inheritedIncludes?:Array<{path:string,by:string,resolvedPath?:string}>,nestedIncludes?:Array<{includeOffset:number,includes:Array<{path:string,by:string,resolvedPath:string}>}>}} [includeContext] Recursive include context used for visibility and duplicate diagnostics.
+ * @param {AnalyzerIncludeContext} [includeContext={}] Include, mod and dependency context used for visibility and diagnostics.
  */
 function analyzeDocument(VSCODE, document, parsed, functions, constants, workspaceFunctionEntries = new Map(), functionCatalog = [], workspaceVariableEntries = new Map(), visibilityIncludes = null, includeContext = {}) {
 	const config = VSCODE.workspace.getConfiguration("lgc.analysis", document.uri);
@@ -1140,8 +1086,15 @@ function analyzeDocument(VSCODE, document, parsed, functions, constants, workspa
 		if (!Number.isFinite(include.pathOffset) || !Number.isFinite(include.pathEnd)) continue;
 		diagnostics.push(diagnostic(VSCODE, document,
 			{ start: include.pathOffset, end: include.pathEnd },
-			`'${include.path}' is a mod script. Mod scripts are loaded through mod.json and should not be included with #include.`,
-			VSCODE.DiagnosticSeverity.Warning, "lgc.modScriptIncludedByInclude"));
+			`Mod scripts may include only existing .lgc files inside this mod's scripts directory. '${include.path}' does not resolve to a local mod script; engine scripts are already loaded by the game.`,
+			VSCODE.DiagnosticSeverity.Error, "lgc.modIncludeOutsideScripts"));
+	}
+	for (const include of includeContext.modIncludeCycles || []) {
+		if (!Number.isFinite(include.pathOffset) || !Number.isFinite(include.pathEnd)) continue;
+		diagnostics.push(diagnostic(VSCODE, document,
+			{ start: include.pathOffset, end: include.pathEnd },
+			`Mod script include cycle detected: ${(include.cycle || []).join(" -> ")}. Break the cycle to establish a valid load order.`,
+			VSCODE.DiagnosticSeverity.Error, "lgc.modIncludeCycle"));
 	}
 	const modInfo = includeContext.modInfo;
 	if (modInfo && modInfo.isModScript && modInfo.modDirectory) {
@@ -1229,16 +1182,10 @@ function analyzeDocument(VSCODE, document, parsed, functions, constants, workspa
 		}
 	}
 
-	const forLoopDeclarations = config.get("checkForLoopIntDeclarations", true)
-		? findForLoopIntDeclarations(tokens, sourceText) : [];
-	const forLoopVariableOffsets = new Set();
-	for (const declaration of forLoopDeclarations) {
-		forLoopVariableOffsets.add(declaration.nameToken.start);
-		const name = declaration.nameToken.value;
-		diagnostics.push(diagnostic(VSCODE, document, declaration.typeToken,
-			`Declaring 'int ${name}' inside a for-loop initializer is not supported by LGC and is treated as an assignment to a constant. Fix: declare 'int ${name};' before the loop, then use 'for (${name} = ...; ...; ...)'.`,
-			VSCODE.DiagnosticSeverity.Error, "lgc.forLoopIntDeclaration"));
-	}
+	// Declarations in for-loop initializers are valid LGC declarations. Keep their offsets
+	// available to later local-initializer checks, but do not report the old restriction.
+	const forLoopDeclarations = findForLoopIntDeclarations(tokens, sourceText);
+	const forLoopVariableOffsets = new Set(forLoopDeclarations.map(declaration => declaration.nameToken.start));
 	if (config.get("checkForLoopSeparators", true)) {
 		for (const token of findForLoopSeparatorErrors(tokens, sourceText)) {
 			diagnostics.push(diagnostic(VSCODE, document, token,
@@ -1453,22 +1400,144 @@ function analyzeDocument(VSCODE, document, parsed, functions, constants, workspa
 			VSCODE.DiagnosticSeverity.Error, "lgc.unknownVariableType"));
 	}
 	if (checkStringAddition) {
-		for (const token of findMixedStringAdditionTokens(tokens, variables, functions, visibleConstants)) {
-			diagnostics.push(diagnostic(VSCODE, document, token,
-				`Cannot add an integer to a string in LGC. Convert the number explicitly with itoa(value), for example: "text" + itoa(10).`,
-				VSCODE.DiagnosticSeverity.Error, "lgc.stringIntegerAddition"));
-		}
-	}
-	if (checkStringAddition) {
 		for (const token of findMissingStringConcatenationTokens(tokens, sourceText)) {
 			diagnostics.push(diagnostic(VSCODE, document, token,
-				`A string literal must be joined to the following or preceding expression with '+'. Use "text" + itoa(value) for string concatenation.`,
+				`Adjacent string and expression operands must be joined with '+'. Numeric operands are converted to strings automatically; itoa() is not required.`,
 				VSCODE.DiagnosticSeverity.Error, "lgc.missingStringConcatenation"));
+		}
+	}
+	/** @type {ModDependencyInfo|undefined} */
+	const modDependencies = includeContext.modDependencies;
+	/** @type {ReturnType<typeof findModQualifiedReferences>} */
+	const namespacedReferences = modInfo && modInfo.isModScript ? findModQualifiedReferences(tokens) : [];
+	/** @type {ReturnType<typeof findModQualifiedReferences>} */
+	const namespacedVariableReferences = namespacedReferences.filter(reference => !reference.isCall);
+	/** @type {ReturnType<typeof findModQualifiedCalls>} */
+	const namespacedCalls = modInfo && modInfo.isModScript ? findModQualifiedCalls(tokens) : [];
+	/** @type {Set<number>} */
+	const namespacedFunctionOffsets = new Set(namespacedCalls.map(call => call.functionToken.start));
+	for (const reference of namespacedReferences) {
+		for (let index = reference.startIndex; index < reference.symbolIndex; index++) {
+			if (tokens[index].type === "identifier") excludedUnknownOffsets.add(tokens[index].start);
+		}
+		excludedUnknownOffsets.add(reference.symbolToken.start);
+	}
+	if (modInfo && modInfo.isModScript) {
+		for (const dependencyId of modDependencies?.missingRequired || []) {
+			diagnostics.push(diagnostic(VSCODE, document, { start: 0, end: Math.min(1, sourceText.length) },
+				`Required mod dependency '${dependencyId}' is missing beside this mod. Install it or remove it from the depends array in mod.json.`,
+				VSCODE.DiagnosticSeverity.Error, "lgc.missingModDependency"));
+		}
+		for (const fn of parsed.functions || []) {
+			if (!fn.external) continue;
+			/** @type {import("./models").Token|undefined} */
+			const keyword = tokens.find(token => token.value === "extern" && token.start < fn.offset &&
+				token.line === (fn.position?.line ?? token.line));
+			/** @type {import("./models").Token|{start:number,end:number}} */
+			const target = keyword || tokens.find(token => token.start === fn.offset) || { start: fn.offset, end: fn.offset + fn.name.length };
+			diagnostics.push(diagnostic(VSCODE, document, target,
+				"The 'extern' qualifier is not allowed in mod scripts. Engine and OpenLocoland functions are already available.",
+				VSCODE.DiagnosticSeverity.Error, "lgc.modExternNotAllowed"));
+		}
+		/** @type {Set<number>} */
+		const reservedDeclarationOffsets = new Set();
+		/**
+		 * Reports identifiers reserved by the mod runtime.
+		 * @param {string} name Declared symbol name.
+		 * @param {import("./models").Token|null|undefined} token Identifier token.
+		 * @returns {void} Adds a diagnostic when the name uses the reserved prefix.
+		 */
+		const reportReservedModName = (name, token) => {
+			if (!token || !/^mod_/i.test(name) || reservedDeclarationOffsets.has(token.start)) return;
+			reservedDeclarationOffsets.add(token.start);
+			diagnostics.push(diagnostic(VSCODE, document, token,
+				`Name '${name}' is reserved by OpenLocoland. Mod scripts cannot declare identifiers beginning with 'mod_' or 'MOD_'.`,
+				VSCODE.DiagnosticSeverity.Error, "lgc.reservedModSymbolName"));
+		};
+		for (const [name, declarations] of parsed.variables || []) {
+			for (const declaration of declarations) reportReservedModName(name, declaration.token);
+		}
+		for (const fn of parsed.functions || []) {
+			const token = tokens.find(item => item.start === fn.offset) || null;
+			reportReservedModName(fn.name, token);
+			for (const parameter of fn.params || []) reportReservedModName(parameter.name, parameter.token);
+		}
+		for (const [name, constant] of parsed.constants || []) reportReservedModName(name, constant.nameToken || null);
+		for (const reference of namespacedVariableReferences) {
+			const dependency = (modDependencies?.dependencies || []).find(item => item.id.toLowerCase() === reference.modId.toLowerCase());
+			if (!dependency) {
+				diagnostics.push(diagnostic(VSCODE, document, reference.modToken,
+					`Mod '${reference.modId}' is not declared in depends or optional in mod.json. Add it before accessing '${reference.symbolName}'.`,
+					VSCODE.DiagnosticSeverity.Error, "lgc.modDependencyNotDeclared"));
+				continue;
+			}
+			if (dependency.optional && !isCallInsideModGuard(sourceText, reference.modToken.start, dependency.id)) {
+				diagnostics.push(diagnostic(VSCODE, document, reference.modToken,
+					`Access to optional mod '${dependency.id}' must be wrapped in #ifdef ${modIdToDefine(dependency.id)} ... #endif.`,
+					VSCODE.DiagnosticSeverity.Error, "lgc.optionalModCallNotGuarded"));
+			}
+			if (!dependency.exists) continue;
+			if (!dependency.variables?.has(reference.symbolName)) {
+				diagnostics.push(diagnostic(VSCODE, document, reference.symbolToken,
+					`Mod '${dependency.id}' does not declare a loaded global variable named '${reference.symbolName}'.`,
+					VSCODE.DiagnosticSeverity.Error, "lgc.unknownModVariable"));
+			}
+		}
+		for (const token of findForbiddenModFunctionCalls(tokens, parsed.declarationPositions || new Set())) {
+			diagnostics.push(diagnostic(VSCODE, document, token,
+				`Function '${token.value}' is not available to mods because it can bypass multiplayer or sandbox restrictions.`,
+				VSCODE.DiagnosticSeverity.Error, "lgc.forbiddenModFunction"));
+		}
+		for (const call of namespacedCalls) {
+			const dependency = (modDependencies?.dependencies || []).find(item => item.id.toLowerCase() === call.modId.toLowerCase());
+			if (!dependency) {
+				diagnostics.push(diagnostic(VSCODE, document, call.modToken,
+					`Mod '${call.modId}' is not declared in depends or optional in mod.json. Add it before calling '${call.functionName}'.`,
+					VSCODE.DiagnosticSeverity.Error, "lgc.modDependencyNotDeclared"));
+				continue;
+			}
+			if (dependency.optional && !isCallInsideModGuard(sourceText, call.modToken.start, dependency.id)) {
+				diagnostics.push(diagnostic(VSCODE, document, call.modToken,
+					`Calls to optional mod '${dependency.id}' must be wrapped in #ifdef ${modIdToDefine(dependency.id)} ... #endif.`,
+					VSCODE.DiagnosticSeverity.Error, "lgc.optionalModCallNotGuarded"));
+			}
+			if (!dependency.exists) {
+				// Missing required dependencies are already reported once for this script above
+				// and at their manifest entry; optional dependencies may legitimately be absent.
+				continue;
+			}
+			const dependencyFunction = dependency.functions.get(call.functionName);
+			if (!dependencyFunction) {
+				diagnostics.push(diagnostic(VSCODE, document, call.functionToken,
+					`Mod '${dependency.id}' does not declare a loaded function named '${call.functionName}'.`,
+					VSCODE.DiagnosticSeverity.Error, "lgc.unknownModFunction"));
+				continue;
+			}
+			const requiredArgs = (dependencyFunction.params || []).filter(param => !param.optional).length;
+			const maxArgs = (dependencyFunction.params || []).length;
+			if (checkArity && (call.args.length < requiredArgs || call.args.length > maxArgs)) {
+				diagnostics.push(diagnostic(VSCODE, document, call.functionToken,
+					`${call.modId}::${call.functionName} expects ${requiredArgs === maxArgs ? requiredArgs : `${requiredArgs}-${maxArgs}`} argument(s), but ${call.args.length} supplied.`,
+					VSCODE.DiagnosticSeverity.Error, call.args.length < requiredArgs ? "lgc.missingRequiredArguments" : "lgc.tooManyArguments"));
+			}
+			if (checkTypes) {
+				for (let argIndex = 0; argIndex < Math.min(call.args.length, maxArgs); argIndex++) {
+					const expected = dependencyFunction.params[argIndex].type;
+					if (!["int", "string", "char"].includes(expected) || !call.args[argIndex].length) continue;
+					const actual = expressionType(call.args[argIndex], variables, functions, visibleConstants, call.args[argIndex][0].start);
+					if (actual !== "unknown" && !areTypesCompatible(expected, actual)) {
+						diagnostics.push(diagnostic(VSCODE, document, call.args[argIndex][0],
+							`Argument ${argIndex + 1} of ${call.modId}::${call.functionName} expects ${expected}, but the expression is ${actual}.`,
+							VSCODE.DiagnosticSeverity.Error, "lgc.argumentTypeMismatch"));
+					}
+				}
+			}
 		}
 	}
 	for (let i = 0; i < tokens.length - 1; i++) {
 		const token = tokens[i];
 		if (token.type !== "identifier" || tokens[i + 1].value !== "(") continue;
+		if (namespacedFunctionOffsets.has(token.start)) continue;
 		if (parsed.declarationPositions.has(token.start) || CONTROL_WORDS.has(token.value)) continue;
 		const lineStart = sourceText.lastIndexOf("\n", token.start - 1) + 1;
 		if (/^\s*#\s*define\b/.test(sourceText.slice(lineStart, token.start))) continue;
@@ -1596,7 +1665,6 @@ module.exports = {
 	addFunctionCollisionDiagnostics, preprocessorLines, findForLoopIntDeclarations,
 	findMissingSemicolonTokens, findRepeatedDeclaratorTypes, findUnsupportedTypeDeclarations,
 	parseIncludeDirectives, isFunctionSourceIncluded, isConstantVisible, isAlwaysAvailableFunction, resolveVisibleFunction,
-	findUnknownValueIdentifiers, preprocessorDefinedSymbolsByLine, hasVisibleWorkspaceGlobalVariable, createAnalysisVariableMap, findInvalidDefineTokens, findArrayArgumentToken, leftPlusOperand, rightPlusOperand, findMixedStringAdditionTokens,
-	findMissingStringConcatenationTokens, findNonArrayIndexAccessTokens, findCStyleArrayAssignmentTokens,
+	findUnknownValueIdentifiers, preprocessorDefinedSymbolsByLine, hasVisibleWorkspaceGlobalVariable, createAnalysisVariableMap, findInvalidDefineTokens, findArrayArgumentToken, findMissingStringConcatenationTokens, findNonArrayIndexAccessTokens, findCStyleArrayAssignmentTokens,
 	analyzeDocument
 };
